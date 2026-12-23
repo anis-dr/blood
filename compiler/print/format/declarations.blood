@@ -1,0 +1,56 @@
+namespace blood.print
+
+/// Strip only the prefix the parser ignores. Preserve all Markdown content,
+/// including indented examples, lists, hard breaks and empty paragraphs.
+priv fn push_doc(mut out: SourceLayout, depth: u64, raw: str, src: str, at: u64, explain: bool) fails { blood.Rejected } {
+    let content = blood.doc_line_content(raw)
+    if content.is_empty() {
+        push_source(mut out, depth, "///")?
+    } else {
+        push_source(mut out, depth, "/// ")?
+        push_source(mut out, 0, content)?
+    }
+    if explain { decision(mut out.trace, src, at, "doc prefix (preserve Markdown content)") }
+}
+
+priv fn declaration_start(ts: [blood.SourceToken], first: u64) -> u64 {
+    let at = first
+    while at > 0 && ts[at - 1].kind is .Doc { at -= 1 }
+    at
+}
+
+/// An opt-out applies to the next declaration only. Inspect the preceding
+/// physical line inside a lexer gap, never a token or a trailing comment.
+priv fn skip_declaration(src: str, ts: [blood.SourceToken], first: u64) -> bool {
+    let end = item_indent(src, ts[first].span.lo.to_u64())
+    if end == 0 || (src.byte(end - 1) != '\n' && src.byte(end - 1) != '\r') { return false }
+    end -= 1
+    if end > 0 && src.byte(end) == '\n' && src.byte(end - 1) == '\r' { end -= 1 }
+    let floor = if first == 0 { blood.lex_script_start(src) } else { ts[first - 1].span.hi.to_u64() }
+    let start = end
+    while start > floor && src.byte(start - 1) != '\n' && src.byte(start - 1) != '\r' { start -= 1 }
+    if start == floor && first > 0 { return false }
+    src[start..end].trim_view() == "// fmt: skip"
+}
+
+priv fn separate_items(a: blood.SurfaceItem, b: blood.SurfaceItem) -> bool {
+    !(a.kind is .Const && b.kind is .Const || a.kind is .Alias && b.kind is .Alias)
+}
+
+priv fn mark_declarations(src: str, index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>) -> Vec<(u64, u64)> {
+    let skips: Vec<(u64, u64)> = []
+    for i in 0..tree.items.len() {
+        let item = tree.items[i]
+        let first = declaration_start(ts, token_at(index, item.span.lo))
+        if first > 0 && (i == 0 || ts[first - 1].span.hi > tree.items[i - 1].span.hi || separate_items(tree.items[i - 1], item)) {
+            plan[first].paragraph = true
+            plan[first].line = true
+        }
+        if skip_declaration(src, ts, first) { skips.push((first, token_at(index, item.span.hi))) }
+    }
+    for scope in tree.scopes {
+        let first = declaration_start(ts, token_at(index, scope.span.lo))
+        if first > 0 { plan[first].paragraph = true; plan[first].line = true }
+    }
+    skips
+}

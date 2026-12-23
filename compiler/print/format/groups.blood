@@ -39,16 +39,19 @@ priv struct LayoutToken {
     priv flat: u64 = 0
     priv width: u32 = 0
     priv suffix: u32 = 0
-    priv after_attr: bool = false
-    priv trailing: bool = false
-    priv kind: LayoutKind = .Plain
     priv mate: u32 = 0
-    priv closes: bool = false
-    priv value: bool = false
     priv until: u32 = 0
     priv group: u32 = 0
-    priv space: bool = false
+    priv kind: LayoutKind = .Plain
     priv reason: BreakReason = .Fit
+    priv nested: u8 = 0
+    priv wrap: u8 = 0
+    priv paragraph: bool = false
+    priv after_attr: bool = false
+    priv trailing: bool = false
+    priv closes: bool = false
+    priv value: bool = false
+    priv space: bool = false
     priv line: bool = false
     priv comma: bool = false
     priv soft: bool = false
@@ -59,7 +62,6 @@ priv struct LayoutToken {
     priv pipe_close: bool = false
     priv clause: bool = false
     priv compact: bool = false
-    priv wrap: u8 = 0
     priv binary: bool = false
     priv prefix: bool = false
     priv field_end: bool = false
@@ -73,7 +75,7 @@ priv fn group_end(plan: [LayoutToken], i: u64) -> u64 {
     if mate > i { mate } else { i }
 }
 
-priv fn layout_groups(src: str, index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface) -> (Vec<LayoutToken>, Vec<LayoutGroup>) {
+priv fn layout_groups(src: str, index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface) -> (Vec<LayoutToken>, Vec<LayoutGroup>, Vec<(u64, u64)>) {
     let groups: Vec<LayoutGroup> = []
     let plan = Vec.with_capacity<LayoutToken>(ts.len)
     let stack: Vec<u64> = []
@@ -103,9 +105,10 @@ priv fn layout_groups(src: str, index: [TokenBlock], ts: [blood.SourceToken], tr
     mark_items(index, ts, tree, tree.items, mut plan, mut groups)
     mark_items(index, ts, tree, tree.members, mut plan, mut groups)
     for scope in tree.scopes { plan[token_at(index, scope.span.lo)].line = true }
+    let skips = mark_declarations(src, index, ts, tree, mut plan)
     mark_gaps(ts, mut plan)
     measure_groups(src, ts, mut plan)
-    (plan, groups)
+    (plan, groups, skips)
 }
 
 /// Parentheses widen the parser's span without adding an expression or
@@ -221,6 +224,7 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let then_at = token_at(index, tree.exprs[then_branch.index()].span.lo)
                 let last = token_at(index, tree.exprs[other.index()].span.lo)
                 plan[then_at].kind = .Choice
+                if ts[last].kind is blood.Tok.Keyword { k: .If } { plan[then_at].reason = .Ladder }
                 if ts[last].kind is blood.Tok.Punct { p: .LBrace } { plan[last].kind = .Choice }
                 nest_group(mut groups, mut plan, start, end, .Conditional)
             }
@@ -433,7 +437,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
             let stop = std.bytes.find_byte2(src, from, lo, '\n', '\r')
             let note = src[from..stop].trim_view()
             if !note.is_empty() {
-                flat += 1 + std.text.char_count(note)
+                flat += 1 + std.text.str_width(note)
                 plan[i - 1].flat = flat
             }
         }
@@ -441,7 +445,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
         // and docs can contain non-ASCII scalars or an internal line break.
         if t.kind is .Quoted | .Bytes | .CStr | .Char | .Doc {
             let stop = std.bytes.find_byte2(src, lo, hi, '\n', '\r')
-            width = std.text.char_count(src[lo..stop])
+            width = std.text.str_width(src[lo..stop])
             plan[i].multiline = stop < hi
             hard = hard || plan[i].multiline
         }
@@ -476,6 +480,14 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
         }
         if plan[i].closes {
             let open = stack.pop() ?? continue
+            if plan[open].kind is .Call | .Record && plan[open].nested >= 2 && plan[open].reason is .Fit
+                && flat - plan[open].flat + 1 > STYLE.nested_columns {
+                plan[open].reason = .Dense
+            }
+            if !stack.is_empty() && i > open + 1 && plan[open].kind is .Call | .Record | .Choice {
+                let parent = stack[stack.len() - 1]
+                if plan[parent].nested < 2 { plan[parent].nested += 1 }
+            }
             if !(plan[open].reason is .Fit) && !stack.is_empty() {
                 let parent = stack[stack.len() - 1]
                 if plan[parent].reason is .Fit { plan[parent].reason = .Child }
@@ -527,16 +539,30 @@ priv fn layout_space(ts: [blood.SourceToken], plan: [LayoutToken], i: u64) -> bo
     true
 }
 
-priv fn layout_choice(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u64, end: u64, column: u64) {
+priv fn layout_choice(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u64, end: u64, column: u64, explain: bool, src: str, mut trace: LayoutTrace) {
     if start > 0 && ts[start - 1].kind is blood.Tok.Keyword { k: .Else } { return }
-    let expand = !(plan[start].reason is .Fit) || column + flat_through(ts, plan, end) - plan[start].flat > STYLE.columns
-    for i in start + 1..end {
-        if (ts[i].newline && !plan[i].soft) || !(plan[i].reason is .Fit) { expand = true; break }
+    let reason = plan[start].reason
+    let width = flat_through(ts, plan, end) - plan[start].flat
+    let at = start + 1
+    while at < end {
+        if !(plan[at].reason is .Fit) { reason = plan[at].reason; break }
+        if ts[at].newline && !plan[at].soft { reason = .Required; break }
+        at = group_end(plan, at) + 1
+    }
+    let expand = !(reason is .Fit) || column + width > STYLE.columns
+    if explain {
+        let lo = ts[start].span.lo.to_u64()
+        if reason is .Fit {
+            explain_width(mut trace, src, lo, "conditional", if expand { "multiline" } else { "inline" }, width, column)
+        } else {
+            let why = if reason is .Choice { "statement" } else if reason is .Body { "statements in branch" } else { rule_name(reason) }
+            decision(mut trace, src, lo, "conditional multiline ($why)")
+        }
     }
     if !expand { return }
     let i = start + 1
     while i < end {
-        if plan[i].kind is .Choice { plan[i].reason = .Choice }
+        if plan[i].kind is .Choice && plan[i].reason is .Fit { plan[i].reason = .Choice }
         i = group_end(plan, i) + 1
     }
 }
@@ -610,16 +636,22 @@ priv fn infix_overflows(ts: [blood.SourceToken], plan: [LayoutToken], start: u64
     expand
 }
 
+@derive(Copy)
+priv enum GroupLayout { Empty, Inline, Wrapper, Packed, Expanded }
+
 /// Choose the broken alternative at the actual column. Jump over nested
 /// groups so their separators and width decisions remain independent.
-priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: u64, column: u64) {
+priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: u64, column: u64, indent: u64) -> GroupLayout {
     let group = plan[open]
     let close = group.mate.to_u64()
-    if close == open + 1 { return }
+    if close == open + 1 { return .Empty }
     let trailing = plan[close - 1].trailing
     if group.reason is .Fit && column + flat_through(ts, plan, close + 1) - group.flat <= STYLE.columns {
         if trailing { plan[close - 1].omit = true }
-        return
+        return .Inline
+    }
+    if group.kind is .List && group.reason is .Fit && pack_rows(ts, mut plan, open, close, indent) {
+        return .Packed
     }
     // Prefer the inner argument list when the outer call is only a wrapper.
     let last = if trailing { close - 2 } else { close - 1 }
@@ -634,7 +666,7 @@ priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: 
             plan[last].suffix = (1 + flat_through(ts, plan, close + 1) - plan[close].flat).to_u32()
             plan[open].compact = true
             plan[close].compact = true
-            return
+            return .Wrapper
         }
     }
     if !(group.kind is .Closure | .Pipes) { plan[open + 1].line = true }
@@ -668,4 +700,30 @@ priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: 
         if trailing && !want { plan[close - 1].omit = true }
         if want && !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { plan[close - 1].comma = true }
     }
+    .Expanded
+}
+
+/// A row is a run of complete atoms. Validate the entire list before
+/// choosing any breaks so a later complex element cannot leave a partial row.
+priv fn pack_rows(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: u64, close: u64, indent: u64) -> bool {
+    let i = open + 1
+    while i < close {
+        if !(ts[i].kind is .Number | .Word | .Quoted | .Char | .Bytes | .CStr) || plan[i].width.to_u64() > STYLE.row_item_columns { return false }
+        if i + 1 < close && !(ts[i + 1].kind is blood.Tok.Punct { p: .Comma }) { return false }
+        i += 2
+    }
+    let column = indent
+    i = open + 1
+    while i < close {
+        let width = plan[i].width.to_u64() + 1
+        if i == open + 1 || column + 1 + width > STYLE.columns {
+            plan[i].line = true
+            column = indent
+        } else { column += 1 }
+        column += width
+        i += 2
+    }
+    if !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { plan[close - 1].comma = true }
+    plan[close].line = true
+    true
 }

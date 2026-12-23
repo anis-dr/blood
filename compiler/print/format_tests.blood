@@ -92,7 +92,7 @@ test "format nests catch arms and breaks a call around a record" {
 
 test "format breaks a whole conditional chain and leaves short value choices flat" {
     assert_format("fn f(){let v=if a{1}else if b{2}\nelse{3}\nif ready{start();run()}else{wait()}\nif ok{v}else{0}}",
-        "fn f() {\n  let v = if a { 1 } else if b { 2 } else { 3 }\n  if ready {\n    start();\n    run()\n  } else {\n    wait()\n  }\n  if ok { v } else { 0 }\n}")?
+        "fn f() {\n  let v = if a {\n    1\n  } else if b {\n    2\n  } else {\n    3\n  }\n  if ready {\n    start();\n    run()\n  } else {\n    wait()\n  }\n  if ok { v } else { 0 }\n}")?
     assert_format("fn f(){if x{a()}else{b()}\nif y{return 1}else{2}}",
         "fn f() {\n  if x {\n    a()\n  } else {\n    b()\n  }\n  if y {\n    return 1\n  } else {\n    2\n  }\n}")?
 }
@@ -154,7 +154,7 @@ test "format equivalent lists without removing singleton tuple separators" {
         assert_format(src, "fn f(a: u64) {\n  foo([1, 2], (a,))\n}")?
     }
     assert_format("\n\nfn f(){\n\n1    // ok  \n\n\n2\n\n}\n\n", "fn f() {\n  1 // ok\n\n  2\n}")?
-    assert_format("fn a(){1}fn b(){2}", "fn a() {\n  1\n}\nfn b() {\n  2\n}")?
+    assert_format("fn a(){1}fn b(){2}", "fn a() {\n  1\n}\n\nfn b() {\n  2\n}")?
 }
 
 test "format closure commas belong to the closure and contextual names remain names" {
@@ -611,4 +611,101 @@ test "format explains the stable record after replacing field separators with co
     let expr = format_document("fn f(){both(a+b\n < limit,size > (limit + 1))}", false, .Explain)?
     assert expr.explanation.contains("line 2: keep newline (grammar requires the line break)")
     assert !expr.explanation.contains("Final layout")
+}
+
+test "format tries one assignment break before splitting the value" {
+    let flags = "here.package || here.swift || here.gradle || here.cargo || here.python"
+    let sum = "first_operand + second_operand + third_operand + fourth_operand + last"
+    let call = "build(first_argument, second_argument, third_argument, fourth_argument)"
+    for value in [flags, sum, call] {
+        for binding in ["let manifest", "destination"] {
+            let src = "fn f(){$binding=$value}"
+            assert_format(src, "fn f() {\n  $binding =\n    $value\n}")?
+            assert format_document(src, false, .Explain)?.explanation.contains("assignment break after =")
+        }
+    }
+    let name = std.text.repeat("v", 70)
+    assert_format("fn f(){let x=call($name)}", "fn f() {\n  let x =\n    call($name)\n}")?
+    assert_format("fn f(){let x=call(${name}v)}", "fn f() {\n  let x = call(\n    ${name}v\n  )\n}")?
+    assert_format("fn f(){let x=small(a,b)}", "fn f() {\n  let x = small(a, b)\n}")?
+}
+
+test "format measures literals and comments in Unicode display cells" {
+    for pair in [("界", 2u64), ("é", 1u64), ("👩‍💻", 2u64)] {
+        let text = std.text.repeat("a", 70 - pair.1)
+        let body = "\"$text${pair.0}\""
+        assert_format("fn f(){call($body)}", "fn f() {\n  call($body)\n}")?
+        let wide = "\"$text${pair.0}a\""
+        assert_format("fn f(){call($wide)}", "fn f() {\n  call(\n    $wide\n  )\n}")?
+        let comment = std.text.repeat("v", 67 - pair.1)
+        assert_format("fn f(){call(a) // $comment${pair.0}\n}", "fn f() {\n  call(a) // $comment${pair.0}\n}")?
+        assert_format("fn f(){call(a) // $comment${pair.0}x\n}", "fn f() {\n  call(\n    a\n  ) // $comment${pair.0}x\n}")?
+    }
+}
+
+test "format packs short explicit array items and leaves hard separators alone" {
+    let first = "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+    let second = "21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31"
+    let src = "fn f(){[$first, $second]}"
+    let complex = format_source("fn f(){[$first, $second, g(1)]}")?
+    assert complex.contains("0,\n    1,") && format_source(complex)? == complex
+    assert_format(src, "fn f() {\n  [\n    $first,\n    $second,\n  ]\n}")?
+    assert format_document(src, false, .Explain)?.explanation.contains("list packed rows")
+    assert_format("fn f(){[1, // note\n2,3]}", "fn f() {\n  [\n    1, // note\n    2,\n    3,\n  ]\n}")?
+    assert_format("fn f(){[1\n2\n3]}", "fn f() {\n  [\n    1\n    2\n    3\n  ]\n}")?
+}
+
+test "format expands dense siblings and else if ladders inside calls" {
+    assert_format("fn f(){use_it(if a{1}else if b{2}else{3})}",
+        "fn f() {\n  use_it(\n    if a {\n      1\n    } else if b {\n      2\n    } else {\n      3\n    }\n  )\n}")?
+    assert format_document("fn f(){if a{1}else if b{2}else{3}}", false, .Explain)?.explanation.contains("conditional multiline (else if ladder)")
+    assert format_document("fn f(){if a{1}else{2}}", false, .Explain)?.explanation.contains("conditional inline (needs")
+    let src = "fn f(){draw(Point{x:first_value,y:second_value},Point{x:third_value,y:last})}"
+    let result = format_document(src, false, .Explain)?
+    assert result.text.contains("draw(\n    Point { x: first_value, y: second_value },\n    Point")
+    assert result.explanation.contains("multiple nested groups")
+    assert format_source(result.text)? == result.text
+    for size in [55u64, 56u64, 57u64] {
+        let name = std.text.repeat("x", size - "(a(), b(y))".len())
+        let text = format_source("fn f(){draw(a($name),b(y))}")?
+        assert text.contains("draw(\n") == (size > 56)
+        assert format_source(text)? == text
+    }
+    assert_format("fn f(){draw(a(x),b(y))}", "fn f() {\n  draw(a(x), b(y))\n}")?
+}
+
+test "format separates declarations before docs and preserves the Markdown payload" {
+    let src = "namespace demo\n///Title\n/// \n///- item\n///   nested\n///```\n///    code  \n///```\n@inline fn a(){1}fn b(){2}"
+    let want = "namespace demo\n\n/// Title\n///\n/// - item\n///   nested\n/// ```\n///    code  \n/// ```\n@inline\nfn a() {\n  1\n}\n\nfn b() {\n  2\n}"
+    assert_format(src, want)?
+    assert_format("fn a(){} // a\n// b\nfn b(){}", "fn a() {} // a\n\n// b\nfn b() {}")?
+    assert_format("const A:u64=1\nconst B:u64=2", "const A: u64 = 1\nconst B: u64 = 2")?
+}
+
+test "format excludes exactly one parsed declaration including its docs and attributes" {
+    let item = "  ///Keep\r\n  @inline fn f( ) { \r\n  put(1,2)  \r\n  }"
+    let src = "// fmt: skip\r\n$item\r\nfn g(){2}"
+    assert_format(src, "// fmt: skip\r\n$item\r\n\r\nfn g() {\r\n  2\r\n}\r\n")?
+    assert format_items(src, 35, 37)? is .None
+    assert format_document(src, false, .Explain)?.explanation.contains("declaration unchanged (// fmt: skip)")
+    for prefix in ["// fmt: skip next\n", "// fmt: skip\n\n", "fn x(){} // fmt: skip\n", "fn x(){\"// fmt: skip\"}\n"] {
+        assert format_source("${prefix}fn g(){2}")?.contains("fn g() {\n  2\n}")
+    }
+    assert (try format_source("// fmt: skip\nfn bad(){")).is_err()
+}
+
+test "format explains chains, effects, closures and comprehensions" {
+    let src = "fn f() -> u64 needs {Fs} fails {Err} {let xs=[i for i in 0..10 if i>1]\nxs.map(|v| v).len()}"
+    let report = format_document(src, false, .Explain)?.explanation
+    for name in ["effect needs continuation", "effect row", "comprehension", "receiver chain", "closure parameters"] {
+        assert report.contains(name)
+    }
+}
+
+test "format explains service bundles and parenthesized expressions" {
+    let src = "pub bundle MyServices = {ServiceA,ServiceB,ServiceC,ServiceD,ServiceE,ServiceF,ServiceG}"
+    let bundle = format_document(src, false, .Explain)?
+    assert bundle.text.contains("ServiceA,\n")
+    assert bundle.explanation.contains("braced row multiline")
+    assert format_document("fn f(){(x+y)}", false, .Explain)?.explanation.contains("delimited group inline")
 }

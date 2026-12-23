@@ -6,15 +6,17 @@ priv struct FormatPolicy {
     priv indent: str
     priv columns: u64
     priv blank_lines: u64
+    priv nested_columns: u64
+    priv row_item_columns: u64
     priv leading: [blood.Punct; 4]
 }
 
-priv const STYLE: FormatPolicy = FormatPolicy { indent: "  ", columns: 80, blank_lines: 1, leading: [.And, .Or, .Pipe, .Coalesce] }
+priv const STYLE: FormatPolicy = FormatPolicy { indent: "  ", columns: 80, blank_lines: 1, nested_columns: 56, row_item_columns: 12, leading: [.And, .Or, .Pipe, .Coalesce] }
 
 /// Mandatory breaks take priority over fitting a group at its actual column.
 @derive(Copy)
 priv enum BreakReason {
-    Fit, Body, Concurrent, Update, Attribute, Comment, Separator, Grammar, Literal, Child, Required, Header, Choice
+    Fit, Body, Concurrent, Update, Attribute, Comment, Separator, Grammar, Literal, Child, Required, Header, Choice, Ladder, Dense
 }
 
 priv fn group_rule(kind: LayoutKind, trailing: bool) -> BreakReason {
@@ -40,6 +42,8 @@ priv fn rule_name(rule: BreakReason) -> str {
         .Required => "required line break"
         .Header => "declaration exceeds the margin"
         .Choice => "multiline conditional"
+        .Ladder => "else if ladder"
+        .Dense => "multiple nested groups over ${STYLE.nested_columns} columns"
     }
 }
 
@@ -66,6 +70,11 @@ pub fn format_config() -> str {
         ("blocks", LayoutKind.Block), ("concurrent_arms", LayoutKind.Concurrent)] {
         out.push("${pair.0} = ${rule_name(group_rule(pair.1, true))}\n")
     }
+    out.push("width = Unicode display cells\nassignments = break after = if the value fits on the next line\n")
+    out.push("conditionals = expand else if ladders\nnested_groups = split calls and records over ${STYLE.nested_columns} columns with multiple nested groups\n")
+    out.push("arrays = pack comma-separated atoms up to ${STYLE.row_item_columns} columns per item\n")
+    out.push("declarations = blank line between top-level declarations except consecutive constants or aliases\n")
+    out.push("docs = one optional prefix space, preserve content\nexclude = // fmt: skip before one top-level declaration\n")
     out.push("optional_commas = omit trailing commas inline, keep newline separators in calls\n")
     out.push("operators = break before")
     for op in STYLE.leading { out.push(" ${punct_text(op)}") }

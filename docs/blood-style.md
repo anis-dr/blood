@@ -9,11 +9,24 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 ## Formatting source
 
-`blood fmt src tests/main.blood` updates source files in place. It uses two spaces per level with a soft 80-column limit. It keeps at most one blank line between paragraphs. A nonempty file ends in one line break. `blood new` formats its generated sources and manifests before writing them. Comments, strings and significant line breaks can keep a line over the limit.
+`blood fmt src tests/main.blood` updates source files in place. It uses two spaces per level with a soft limit of 80 Unicode display cells. Wide characters and emoji can take two cells, and combining marks share a cell with their base. It keeps at most one blank line between paragraphs. A nonempty file ends in one line break. `blood new` formats its generated sources and manifests before writing them. Comments, strings and significant line breaks can keep a line over the limit.
 
 The formatter fits nested expressions at the column where they start. It keeps line breaks that separate arguments or statements and puts multiple effect clauses on separate lines after an explicit return type. For example, moving `-1` up next to `a` in `apply(a` followed by `-1)` would turn two arguments into subtraction. A trailing comma in `all`, `race` or `race_ok` puts each concurrent arm on its own line. Separate closing angles such as `Box<Box<u8> >` keep a space so they remain two tokens.
 
-Calls, lists, tuples, type arguments, parameters and records stay inline when they fit. For example, `Point { x: 1, y: 2, z: 3 }.z` includes the final `.z` in the width. The same rule applies to struct and enum variant fields. Field attributes, record updates and multiline children force breaks. Nonempty function bodies and match arms expand. Inline lists drop optional trailing commas. A singleton tuple keeps its comma. Long expressions normally break before `&&`, `||`, `|` and `??` and after other operators, subject to comments and grammar.
+The formatter first tries an inline layout. When a value fits on the next line, it can break after `=` and leave the value intact. Otherwise it looks for breaks inside the value. For example, `Point { x: 1, y: 2, z: 3 }.z` includes the final `.z` in the width. The same rule applies to struct and enum variant fields. Field attributes, record updates and multiline children force breaks. Nonempty function bodies and match arms expand. Inline lists drop optional trailing commas. A singleton tuple keeps its comma. Long expressions normally break before `&&`, `||`, `|` and `??` and after other operators, subject to comments and grammar.
+
+For example, this assignment needs only one break.
+
+```blood
+  let manifest =
+    here.package || here.swift || here.gradle || here.cargo || here.python
+```
+
+- A simple value like `if ready { a } else { b }` can stay inline. An `else if` ladder puts each branch body on its own lines.
+- A call or record with at least two directly nested, nonempty calls, records or conditional branches expands if its delimited contents, including both delimiters, exceed 56 cells. This separates dense sibling expressions while keeping simple calls and records compact.
+- An array that needs multiple lines packs short names and literals into rows. Each item must be a single token of at most 12 cells. The formatter reserves room for commas. Comments, implicit separators and complex elements keep their own lines.
+- A blank line separates top-level declarations, including the namespace and first item. Consecutive constants or type aliases can stay together. Separation comes before the attached docs or attributes. The formatter writes `/// ` before doc text and `///` for an empty paragraph line. The parser checks that the Markdown content and attachment are unchanged, including indentation and hard breaks.
+- Put `// fmt: skip` on a line by itself immediately above one top-level declaration, before its docs and attributes. The formatter copies the declaration from its indentation through its last token verbatim. Surrounding whitespace and comments still follow normal rules. A blank line cancels the directive. An inline comment, a string, a member or a manifest cannot trigger it. The source must still parse and pass verification. Range formatting includes attached docs and honors the same exclusions.
 
 - `blood fmt --print-config` lists the built-in style without reading files. It accepts no paths or other formatting modes.
 - `blood fmt --explain src/main.blood` explains layout choices without writing. Pass one file, `-` or `--stdin`. The report uses original line numbers and first-pass decisions. Widths count the remaining text after the reported column, including attached punctuation. If a later pass changes the layout, the report also shows the final decisions with formatted line numbers. Long reports are truncated. Both inspection commands accept `--json`, exit 0 on success and 2 on error, and reject `--check` and `--diff`.

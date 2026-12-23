@@ -74,7 +74,7 @@ priv fn format_parsed(src: str, limit: u64, data: bool, move tree: blood.Surface
         let explain = output is .Explain && pass != 1
         let index = token_index(ts)
         let out = match selection {
-            .Some(items) => render_items(current, tree, index, items, limit, eol)?
+            .Some(items) => render_items(current, tree, ts, items, limit, eol)?
             .None => render_source(current, ts, tree, index, limit, eol, explain)?
         }
         if explain && (pass == 0 || out.text == current) {
@@ -96,15 +96,18 @@ priv fn format_parsed(src: str, limit: u64, data: bool, move tree: blood.Surface
 }
 
 priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64, eol: str, explain: bool) -> SourceLayout fails { blood.Rejected } {
-    let (plan, groups) = layout_groups(src, index, ts, tree)
+    let (plan, groups, skips) = layout_groups(src, index, ts, tree)
     let out = SourceLayout { text: std.text.with_capacity(src.len()), limit }
     let first = blood.lex_script_start(src)
     let prev = first
     out.text.push(src[0..first])
     let depth = 0u64
+    let skip = 0u64
+    let resume = 0u64
     let active: Vec<LayoutGroup> = []
     let hanging: Vec<(u64, u64)> = []
     for i in 0..ts.len {
+        if i < resume { continue }
         let t = ts[i]
         let closing = plan[i].closes
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
@@ -136,24 +139,55 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             out.commas.push(CommaEdit { at: i.to_u32(), remove: true })
             continue
         }
-        let rhs = plan[i].until.to_u64()
-        if plan[i].value && rhs > i && !plan[i].comment && !plan[i].line && out.column + flat_through(ts, plan, rhs) - plan[i - 1].flat > STYLE.columns {
-            // Prefer a break within a structured value if its head still fits.
-            let head = i
-            while head < rhs && plan[head].mate.to_u64() <= head && plan[head].wrap == 0 && !plan[head].method && !plan[head].multiline { head += 1 }
-            if head == rhs || out.column + plan[head].flat - plan[i - 1].flat > STYLE.columns { plan[i].line = true }
-        }
-        let join = plan[i].soft && !plan[i].line
         let end = plan[i].until.to_u64()
         let hang = end > i && (hanging.is_empty() || end < hanging[hanging.len() - 1].0)
         let indent = depth + hanging.len() + (if hang { 1 } else { 0 })
+        if plan[i].value && end > i && !plan[i].comment && !plan[i].line && plan[i].soft {
+            let width = flat_through(ts, plan, end) - plan[i - 1].flat
+            let assignment = ts[i - 1].kind is blood.Tok.Punct { p: .Assign }
+            let next = indent * STYLE.indent.len()
+            let rest = width - (if plan[i].space { 1u64 } else { 0u64 })
+            if out.column + width > STYLE.columns {
+                if assignment && next + rest <= STYLE.columns && flat_value(ts, plan, i, end) {
+                    plan[i].line = true
+                } else {
+                    // If the value needs internal breaks, keep its head beside the binding when possible.
+                    let head = i
+                    while head < end && plan[head].mate.to_u64() <= head && plan[head].wrap == 0 && !plan[head].method && !plan[head].multiline { head += 1 }
+                    if head == end || out.column + plan[head].flat - plan[i - 1].flat > STYLE.columns { plan[i].line = true }
+                }
+            }
+            if explain && assignment {
+                if plan[i].line {
+                    explain_width(mut out.trace, src, lo, "assignment", "break after =", rest, next)
+                } else if !flat_value(ts, plan, i, end) {
+                    decision(mut out.trace, src, lo, "assignment keeps value head (structured or multiline value)")
+                } else {
+                    explain_width(mut out.trace, src, lo, "assignment", if out.column + width <= STYLE.columns { "inline" } else { "wrap value" }, width, out.column)
+                }
+            }
+        }
+        let join = plan[i].soft && !plan[i].line
         let edge = if i == 0 { first == 0 || first == 3 && src.byte(0) == 239 } else { plan[i - 1].mate.to_u64() > i - 1 }
-        let line = !join && push_gap(mut out, src, prev, lo, indent, i == 0 && (first == 0 || first == 3 && src.byte(0) == 239), edge, closing, t.kind is .End, eol, explain)?
+        let line = !join && push_gap(mut out, src, prev, lo, indent, i == 0 && (first == 0 || first == 3 && src.byte(0) == 239), edge, closing, t.kind is .End, eol, explain, plan[i].paragraph)?
         if explain && t.newline && (t.separator || t.fixed_gap) {
             let why = rule_name(if t.separator { .Separator } else { .Grammar })
             decision(mut out.trace, src, lo, "keep newline ($why)")
         }
         if t.kind is .End { break }
+        if explain && plan[i].clause && t.kind is blood.Tok.Context { k: .Needs | .Fails } {
+            let choice = if plan[i].line { "continuation (separate header clauses)" } else { "inline (header fits)" }
+            decision(mut out.trace, src, lo, "effect ${src[lo..hi]} $choice")
+        }
+        if explain && plan[i].paragraph { decision(mut out.trace, src, lo, "blank line before declaration") }
+        if skip < skips.len() && i == skips[skip].0 {
+            resume = skips[skip].1
+            skip += 1
+            prev = ts[resume - 1].span.hi.to_u64()
+            push_source(mut out, 0, src[item_indent(src, lo)..prev])?
+            if explain { decision(mut out.trace, src, lo, "declaration unchanged (// fmt: skip)") }
+            continue
+        }
         if closing {
             let group = active.pop() ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
             if !(group.kind is .Delimited) { fail blood.parse_gap(t.span.lo, "overlapping layout groups") }
@@ -164,7 +198,9 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             if !line { push_source(mut out, 0, eol)? }
             if hang { hanging.push((end, depth)) }
             out.column = (depth + hanging.len()) * STYLE.indent.len() + columns
-            push_source(mut out, depth + hanging.len(), src[lo..hi])?
+            if t.kind is .Doc {
+                push_doc(mut out, depth + hanging.len(), src[lo..hi], src, lo, explain)?
+            } else { push_source(mut out, depth + hanging.len(), src[lo..hi])? }
         } else {
             out.column += columns
             if plan[i].space { out.column += 1; push_source(mut out, 0, " ")? }
@@ -173,7 +209,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         if plan[i].multiline {
             let last = hi
             while last > lo && src.byte(last - 1) != '\n' && src.byte(last - 1) != '\r' { last -= 1 }
-            out.column = std.text.char_count(src[last..hi])
+            out.column = std.text.str_width(src[last..hi])
         }
         if plan[i].breaks_chain {
             // The continuation's indentation is known only after the gap.
@@ -191,18 +227,20 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             match group.kind {
                 .Delimited => ()
                 .Header => layout_header(ts, mut plan, i, last, out.column)
-                .Conditional => layout_choice(ts, mut plan, i, last, out.column)
+                .Conditional => layout_choice(ts, mut plan, i, last, out.column, explain, src, mut out.trace)
                 .Infix => { group.expanded = infix_overflows(ts, plan, i, last, out.column, explain, src, mut out.trace) }
                 .Receiver => {
-                    group.expanded = out.column + flat_through(ts, plan, last) - plan[i].flat > STYLE.columns
+                    let width = flat_through(ts, plan, last) - plan[i].flat
+                    group.expanded = out.column + width > STYLE.columns
+                    if explain { explain_width(mut out.trace, src, lo, "receiver chain", if group.expanded { "wrap" } else { "fits" }, width, out.column) }
                 }
             }
             active.push(group)
             id = group.inner
         }
         if plan[i].mate.to_u64() > i {
-            layout_group(ts, mut plan, i, out.column)
-            if explain { explain_group(mut out.trace, src, ts, plan, i, out.column) }
+            let layout = layout_group(ts, mut plan, i, out.column, (depth + hanging.len() + 1) * STYLE.indent.len())
+            if explain { explain_group(mut out.trace, src, ts, plan, i, out.column, layout) }
             let indent = !plan[i].compact
             active.push(LayoutGroup { kind: .Delimited, end: plan[i].mate, inner: 0, expanded: indent })
             if indent { depth += 1 }
@@ -219,11 +257,12 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
 
 /// Emit only gaps, never the inside of a token. Count CRLF as one break.
 /// Keep one blank between paragraphs, none at block or file boundaries.
-priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u64, first: bool, edge: bool, closing: bool, eof: bool, eol: str, explain: bool) -> bool fails { blood.Rejected } {
+priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u64, first: bool, edge: bool, closing: bool, eof: bool, eol: str, explain: bool, paragraph: bool) -> bool fails { blood.Rejected } {
     let at = start
     let breaks = 0u64
     let leading = first
     let inside = !edge
+    let separate = paragraph
     while at < end {
         let b = src.byte(at)
         if b == '\r' || b == '\n' {
@@ -233,6 +272,10 @@ priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u
         } else if b <= 32 {
             at += 1
         } else {
+            if separate && breaks > 0 {
+                if breaks <= STYLE.blank_lines { breaks = STYLE.blank_lines + 1 }
+                separate = false
+            }
             if !leading {
                 push_source(mut out, 0, if breaks == 0 { " " } else { eol })?
                 if inside { blank_lines(mut out, breaks, eol)? }
@@ -249,6 +292,7 @@ priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u
             inside = true
         }
     }
+    if separate && breaks <= STYLE.blank_lines { breaks = STYLE.blank_lines + 1 }
     if eof {
         if !leading { push_source(mut out, 0, eol)? }
     } else if breaks > 0 && !leading {
@@ -264,4 +308,17 @@ priv fn blank_lines(mut out: SourceLayout, breaks: u64, eol: str) fails { blood.
         push_source(mut out, 0, eol)?
         i += 1
     }
+}
+
+/// Only try a hanging assignment when the whole value can stay on that line.
+priv fn flat_value(ts: [blood.SourceToken], plan: [LayoutToken], start: u64, end: u64) -> bool {
+    // A let-else fallback belongs to the binding, outside the value span.
+    // Splitting just before the value would strand the fallback at its indent.
+    if end < ts.len && ts[end].kind is blood.Tok.Keyword { k: .Else } { return false }
+    let i = start
+    while i < end {
+        if !(plan[i].reason is .Fit) || plan[i].multiline || plan[i].line || ts[i].newline && !plan[i].soft { return false }
+        i = group_end(plan, i) + 1
+    }
+    true
 }
