@@ -130,6 +130,11 @@ priv fn exec_self_opening(mut disk: blood.drive_core.Disk, inv: CliInvocation, i
             render_command_output("update", text, code, cli_exit_is_non_error(inv.cmd, code), inv.format)
         }
         Command.Daemon { req } => exec_daemon(mut disk, req, inv)
+        Command.Fmt { path, apply } => {
+            if !disk.is_system() { return cli_usage_refusal("`blood fmt` requires a live filesystem", inv.format) }
+            let (text, code) = provide { std.sys.SystemFs, std.sys.SystemEnv } { exec_fmt(path, apply) }
+            render_command_output("fmt", text, code, cli_exit_is_non_error(inv.cmd, code), inv.format)
+        }
         Command.Lsp => {
             if !disk.is_system() {
                 return cli_usage_refusal("`blood lsp` requires a live filesystem", inv.format)

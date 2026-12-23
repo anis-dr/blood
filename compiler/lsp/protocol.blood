@@ -2,8 +2,7 @@
 ///
 /// Covers lifecycle (`initialize`, `initialized`, `shutdown`, `exit`), cancellation
 /// (`$/cancelRequest`), full-document sync (`didOpen`, `didChange`, `didSave`, `didClose`), and
-/// the four alpha intelligence features (`publishDiagnostics`, `hover`, `definition`,
-/// `documentSymbol`).
+/// diagnostics, navigation, symbols, folding and whole-document formatting.
 namespace blood.lsp;
 
 /// JSON-RPC protocol version string required on every message.
@@ -239,6 +238,7 @@ pub struct ServerCapabilities {
     document_symbol_provider: bool,
     workspace_symbol_provider: bool,
     folding_range_provider: bool,
+    pub document_formatting_provider: bool,
 }
 
 /// Result returned by `initialize`.
@@ -320,6 +320,26 @@ pub struct DocumentSymbolParams {
 @derive(std.Json, std.Eq)
 pub struct WorkspaceSymbolParams {
     query: str = "",
+}
+
+/// A replacement in the negotiated position encoding.
+@derive(std.Json, Eq)
+pub struct TextEdit {
+    pub range: Range
+    @std.Json(rename: "newText") pub new_text: str
+}
+
+/// Clients send these required options even though Blood uses a fixed indent.
+@derive(std.Json, Copy)
+priv struct FormattingOptions {
+    @std.Json(rename: "tabSize") priv tab_size: u32
+    @std.Json(rename: "insertSpaces") priv insert_spaces: bool
+}
+
+@derive(std.Json)
+priv struct DocumentFormattingParams {
+    @std.Json(rename: "textDocument") priv text_document: TextDocumentIdentifier
+    priv options: FormattingOptions
 }
 
 /// Parameters of `textDocument/foldingRange`.

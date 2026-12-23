@@ -1,0 +1,80 @@
+namespace blood.print
+
+priv fn assert_format(src: str, want: str) fails { blood.Rejected } {
+    let got = format_source(src)?
+    assert got == want
+    assert format_source(got)? == got
+}
+
+test "format preserves scripts, docs, intervening comments and CRLF" {
+    let bom = std.text.from_scalar(0xfeff)
+    let header = "${bom}#!/usr/bin/env blood  \r\n"
+    let src = "  /// naïve 🩸  \r\n  // { note }  \r\n fn f() {  \r\n\twork()  // ]  \r\n  \r\n// end  \r\n  } \t"
+    let want = "/// naïve 🩸  \r\n// { note }  \r\nfn f() {\r\n    work()  // ]  \r\n\r\n    // end  \r\n}"
+    assert_format("$header$src", "$header$want")?
+    let tree = blood.parse(format_source("$header$src")?)?
+    assert tree.docs.len() == 1
+    assert tree.docs[0].target == tree.items[0].span.lo
+    assert_format("  // only  \n\t\n // tail  ", "// only  \n\n// tail  ")?
+    assert_format("$bom   fn f() {}", "${bom}fn f() {}")?
+    assert_format("\r \n", "\r \n")?
+    assert_format("", "")?
+}
+
+test "format leaves raw, quoted and interpolated block strings opaque" {
+    let body = "let s = \"\"\"\n  🩸 // {  \n  $${call(\"}\")}\n  \"\"\""
+    let raw = "let r = r#\"{\n//  \n}\"#"
+    let quoted = "let q = \"[\n  // ]  \""
+    assert_format("fn f() {\n$body\n$raw\n$quoted\n}", "fn f() {\n    $body\n    $raw\n    $quoted\n}")?
+}
+
+test "format indents effects, closures and nested match arms" {
+    assert_format("fn f() needs {\nS\n} fails { E } {\nxs.map { x =>\nmatch x {\n.Some(y) => {\ny\n},\n.None => 0\n}\n}\n}\n",
+        "fn f() needs {\n    S\n} fails { E } {\n    xs.map { x =>\n        match x {\n            .Some(y) => {\n                y\n            },\n            .None => 0\n        }\n    }\n}\n")?
+}
+
+test "format preserves tight minus arguments and a separate bracket statement" {
+    let got = format_source("fn f() {\napply(a\n-1)\n[b]\n}")?
+    assert got == "fn f() {\n    apply(a\n        -1)\n    [b]\n}"
+    let tree = blood.parse(got)?
+    let split = false
+    let list = false
+    for e in tree.exprs {
+        if e.kind is blood.SurfaceExprKind.Call { args, .. } && args.len() == 2 {
+            split = tree.exprs[args[1].value.index()].kind is .Lit { spelling: "-1" }
+        }
+        if e.kind is blood.SurfaceExprKind.Block { stmts, tail } {
+            list = stmts.len() == 1 && tail is .Some(last) && tree.exprs[last.index()].kind is .List
+        }
+    }
+    assert split && list
+    let tokens = blood.parse_lex_for_parse("a\n-1")?
+    assert !same_syntax(tokens, blood.parse_lex_for_parse("a -1")?)
+    assert !same_syntax(tokens, blood.parse_lex_for_parse("a\n- 1")?)
+}
+
+test "format refuses malformed source and detached docs" {
+    for src in ["fn f() {", "fn f() { \"oops }", "/// detached\n  \nfn f() {}"] {
+        assert (try format_source(src)).is_err()
+    }
+}
+
+test "format indents parsed continuations without treating variants as receivers" {
+    assert_format("fn f() {\nlet ok = a\n&& b ||\nc\nxs\n.map(f)\n}",
+        "fn f() {\n    let ok = a\n        && b ||\n        c\n    xs\n        .map(f)\n}")?
+}
+
+test "format bounds input and expansion for tokens and comment-only gaps" {
+    for src in ["fn f() {\nx\n}", "fn f() {\n// note\n// another\n}"] {
+        let out = format_source(src)?
+        assert (try format_bounded(src, src.len() - 1)).is_err()
+        assert (try format_bounded(src, src.len())).is_err()
+        assert format_bounded(src, out.len())? == out
+    }
+}
+
+test "format carries a continuation through a call but stops before the if body" {
+    let src = "fn f() {\nlet req = build()\n.with_options(\nvalue,\n)?\nif ok\n&& check(\nreq,\n) {\nrun()\n}\n}"
+    let want = "fn f() {\n    let req = build()\n        .with_options(\n            value,\n        )?\n    if ok\n        && check(\n            req,\n        ) {\n        run()\n    }\n}"
+    assert_format(src, want)?
+}

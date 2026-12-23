@@ -1,0 +1,32 @@
+namespace blood.lsp
+
+priv fn request_edits(mut s: Server) -> Vec<TextEdit> fails { std.json.Bad } {
+    let req = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///w/a.blood"},"options":{"tabSize":2,"insertSpaces":false,"trimTrailingWhitespace":true}}}"#
+    let replies = lsp_fold_step(mut s, req)
+    assert replies.len() == 1
+    let response = std.json.decode<RpcResponse>(replies[0])?
+    assert response.error is .None
+    std.json.decode<Vec<TextEdit>>(response.result)?
+}
+
+test "lsp formatting uses unsaved text and the original UTF-16 or UTF-8 range" {
+    let uri = "file:///w/a.blood"
+    for enc in ["utf-16", "utf-8"] {
+        let s = Server.new("0.0.19")
+        let init = lsp_fold_step(mut s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"$enc\"]}}}}")
+        assert init[0].contains("\"documentFormattingProvider\":true")
+        assert request_edits(mut s)?.is_empty()
+        let _ = lsp_fold_step(mut s, lsp_fold_open(uri, 1, "fn f() {}"))
+        assert request_edits(mut s)?.is_empty()
+        let src = "fn f() {\r\nx\r\n } // 🩸"
+        let _ = lsp_fold_step(mut s, lsp_fold_change_full(uri, 2, src))
+        let edits = request_edits(mut s)?
+        assert edits.len() == 1
+        assert edits[0].new_text == blood.print.format_source(src)?
+        assert edits[0].range.start == Position { line: 0, character: 0 }
+        assert edits[0].range.end == Position { line: 2, character: if enc == "utf-16" { 8 } else { 10 } }
+        assert s.docs.get_text_cloned(uri) == .Some(src)
+        let _ = lsp_fold_step(mut s, lsp_fold_change_full(uri, 3, "fn f() {"))
+        assert request_edits(mut s)?.is_empty()
+    }
+}

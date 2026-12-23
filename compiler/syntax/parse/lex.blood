@@ -65,7 +65,7 @@ pub fn lex_line_comment_at(bytes: [u8], i: u64, end: u64) -> bool {
 /// `#!` shebang line at the top of the file, keeping every byte offset the file's own so a
 /// diagnostic still names the real line. A BOM or `#!` anywhere else stays a lex refusal.
 @overflow(wrap)
-priv fn lex_script_start(bytes: [u8]) -> u64 {
+pub fn lex_script_start(bytes: [u8]) -> u64 {
     let start: u64 = if has_utf8_bom(bytes, 0u64) { 3u64 } else { 0u64 }
     if bytes.len - start < 2u64 || bytes[start] != '#' || bytes[start + 1u64] != '!' { return start }
     std.bytes.find_byte2(bytes, start + 2u64, bytes.len, 10u8, 13u8)

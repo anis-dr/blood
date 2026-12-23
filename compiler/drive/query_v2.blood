@@ -37,7 +37,7 @@ pub fn query_v2_validate(inv: CliInvocation) -> QueryAdmission {
         // `query_v2_validate` is called.
         Command.Test { .. } | Command.New { .. } | Command.BuildStdStore { .. } |
             Command.Run { .. } | Command.Pkg { .. } | Command.Guide { .. } |
-            Command.Cache { .. } | Command.Toolchain { .. } | Command.Update { .. } | Command.Daemon { .. } | Command.Lsp => QueryAdmission.Unsupported
+            Command.Cache { .. } | Command.Toolchain { .. } | Command.Update { .. } | Command.Daemon { .. } | Command.Fmt { .. } | Command.Lsp => QueryAdmission.Unsupported
     }
 }
 

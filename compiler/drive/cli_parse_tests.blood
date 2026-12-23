@@ -894,6 +894,16 @@ test "cli_parse: blood toolchain parses subcommands with StorePolicy.NoStore" {
     assert verb_store_policy("toolchain") is StorePolicy.NoStore && !verb_identity("toolchain") && retired_verb_hint("toolchain") is Option.None
 }
 
+test "cli_parse: fmt takes one file and never opens a store" {
+    assert pa(["fmt", "a.blood"])?.cmd is Command.Fmt { path: "a.blood", apply: .Commit }
+    assert pa(["fmt", "--check", "a.blood"])?.cmd is Command.Fmt { path: "a.blood", apply: .DryRun }
+    assert verb_store_policy("fmt") is .NoStore && !verb_identity("fmt")
+    let invalid: Vec<Vec<str>> = [["fmt"], ["fmt", "a", "b"], ["fmt", "--write", "a"], ["fmt", "--frozen", "a"]]
+    for args in invalid {
+        assert (try pa(args)).is_err()
+    }
+}
+
 test "cli_parse: blood lsp is NoStore, rejects positionals and --json" {
     assert pa(["lsp"])?.cmd is Command.Lsp
     assert (try pa(["lsp", "extra"])) is Result.Err { .. }
@@ -1305,6 +1315,7 @@ priv fn is_query_routed_verb(verb: str) -> bool {
 }
 
 priv fn sample_argv_for_flag(verb: str, flag: str) -> Vec<str> {
+    if verb == "fmt" { return ["fmt", flag.clone(), "main.blood"] }
     if verb == "load" { return ["load", flag.clone(), "."] }
     if verb == "lint" {
         if flag == "--dry-run" { return ["lint", "--fix", "--dry-run"] }
@@ -1410,6 +1421,7 @@ priv fn global_flag_argv(flag: str) -> Vec<str> {
 }
 
 priv fn base_argv_for_verb(verb: str) -> Vec<str> {
+    if verb == "fmt" { return ["fmt", "main.blood"] }
     if verb == "new" { return ["new", "."] }
     if verb == "load" { return ["load", "."] }
     if verb == "pkg" { return ["pkg", "lock"] }
@@ -2402,7 +2414,6 @@ test "cli_parse: blood help <verb> resolves VerbHelpRequested, rejects mixes/ext
     for row in [
         ("init", "did you mean 'blood new'?"),
         ("doc", "did you mean 'blood show --docs'?"),
-        ("fmt", "formatting is not implemented yet"),
         ("add", "did you mean 'blood pkg add'?"),
     ] {
         assert verb_spec(row.0) is Option.None && retired_verb_hint(row.0) is Option.None

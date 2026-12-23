@@ -1,0 +1,127 @@
+/// Format source without resolving names or reconstructing syntax from a sealed Def.
+namespace blood.print
+
+/// Both CLI and editor must be able to format the result again.
+pub const FORMAT_MAX_BYTES: u64 = 16_777_216
+
+/// Four spaces per open delimiter. Keep line breaks, inline spacing and every token
+/// (including docs and entire interpolated strings) as written.
+pub fn format_source(src: str) -> str fails { blood.Rejected } {
+    format_bounded(src, FORMAT_MAX_BYTES)?
+}
+
+/// The end of a left operand or receiver marks a continuation before its
+/// operator or dot. A right operand can also start on a fresh line. Ask the
+/// parser rather than guessing whether a leading minus is unary or binary.
+priv fn continuations(tree: blood.Surface) -> Map<u32, u32> {
+    let offsets: Map<u32, u32> = Map.new()
+    for e in tree.exprs {
+        match e.kind {
+            .Binary { lhs, rhs, .. } => {
+                offsets.insert(tree.exprs[lhs.index()].span.hi, e.span.hi)
+                offsets.insert(tree.exprs[rhs.index()].span.lo, e.span.hi)
+            }
+            .DotCall { recv, .. } => { offsets.insert(tree.exprs[recv.index()].span.hi, e.span.hi) }
+            .Field { base, .. } => { offsets.insert(tree.exprs[base.index()].span.hi, e.span.hi) }
+            _ => ()
+        }
+    }
+    offsets
+}
+
+priv struct SourceLayout {
+    priv text: str
+    priv limit: u64
+}
+
+/// Check expansion before appending, including indentation in comment-only gaps.
+priv fn push_source(mut out: SourceLayout, depth: u32, text: str) fails { blood.Rejected } {
+    if depth.to_u64() * INDENT.len() + text.len() > out.limit - out.text.len() {
+        fail blood.parse_gap(0, "formatted source exceeds byte limit")
+    }
+    push_indent(mut out.text, depth)
+    out.text.push(text)
+}
+
+priv fn format_bounded(src: str, limit: u64) -> str fails { blood.Rejected } {
+    if src.len() > limit { fail blood.parse_gap(0, "source exceeds format byte limit") }
+    let hanging = continuations(blood.parse(src)?)
+    let tokens = blood.parse_lex_for_parse(src)?
+    let out = SourceLayout { text: std.text.with_capacity(src.len()), limit }
+    let prefix = blood.lex_script_start(src)
+    let prev = prefix
+    out.text.push(src[0..prev])
+    let depth: u32 = 0
+    let ends: Vec<u32> = []
+    for t in tokens {
+        let lo = t.span.lo.to_u64()
+        let hi = t.span.hi.to_u64()
+        // Each hanging indent lasts through the expression, including nested
+        // arguments and their closer, but ends before a following block.
+        while !ends.is_empty() && ends[ends.len() - 1] <= t.span.lo { ends.truncate(ends.len() - 1) }
+        let line_start = push_gap(mut out, src, prev, lo, depth + ends.len().to_u32(), prev == prefix)?
+        if t.kind is blood.Tok.Punct { p: .RBrace | .RBracket | .RParen } && depth > 0 { depth -= 1 }
+        if line_start && !(t.kind is .End) {
+            let end = hanging.lookup(prev.to_u32()) ?? (hanging.lookup(t.span.lo) ?? 0u32)
+            if end > t.span.lo && (ends.is_empty() || end < ends[ends.len() - 1]) { ends.push(end) }
+            push_source(mut out, depth + ends.len().to_u32(), src[lo..hi])?
+        } else { push_source(mut out, 0, src[lo..hi])? }
+        if t.kind is blood.Tok.Punct { p: .LBrace | .LBracket | .LParen } { depth += 1 }
+        prev = hi
+    }
+    if out.text != src {
+        let _ = blood.parse(out.text)?
+        if !same_syntax(tokens, blood.parse_lex_for_parse(out.text)?) {
+            fail blood.parse_gap(0, "formatting would change syntax")
+        }
+    }
+    out.text
+}
+
+/// The lexer leaves only whitespace and ordinary line comments between tokens.
+/// A comment before a closer still belongs to the inner block. Copy through its
+/// last byte, even trailing spaces, and leave indentation of the next token to
+/// the caller. The End token gives us the final gap even in a comment-only file.
+priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u32, first: bool) -> bool fails { blood.Rejected } {
+    let at = start
+    let line_start = first
+    loop {
+        let ws = at
+        while at < end && (src.byte(at) == ' ' || src.byte(at) == '\t') { at += 1 }
+        if at == end {
+            if !line_start && end < src.len() { push_source(mut out, 0, src[ws..end])? }
+            return line_start
+        }
+        let b = src.byte(at)
+        if b == '\n' || b == '\r' {
+            // Do not fuse two separate line breaks into a CRLF.
+            if b == '\n' && at > ws && ws > 0 && src.byte(ws - 1) == '\r' { push_source(mut out, 0, " ")? }
+            push_source(mut out, 0, src[at..at + 1])?
+            at += 1
+            line_start = true
+        } else {
+            let stop = std.bytes.find_byte2(src, at, end, '\n', '\r')
+            if line_start { push_source(mut out, depth, src[at..stop])? }
+            else { push_source(mut out, 0, src[ws..stop])? }
+            at = stop
+            line_start = false
+        }
+    }
+}
+
+/// A successful reparse alone misses changes like `apply(a\n-1)` becoming
+/// subtraction. The parser also observes adjacency (e.g. before a pattern dot).
+/// With fixed tokens identified by kind, the lexer retains all other spellings
+/// in text, including doc tokens in their original position before the target.
+priv fn same_syntax(before: [blood.LexToken], after: [blood.LexToken]) -> bool {
+    if before.len != after.len { return false }
+    for i in 0..before.len {
+        let a = before[i]
+        let b = after[i]
+        if a.kind != b.kind || a.text != b.text || a.newline != b.newline { return false }
+        if i > 0 && !(a.kind is .End) {
+            if (before[i - 1].span.hi == a.span.lo) != (after[i - 1].span.hi == b.span.lo) { return false }
+        }
+    }
+    true
+}

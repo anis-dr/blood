@@ -20,7 +20,7 @@
 # `blood lint --ratchet --base <ref>` against a git ref/snapshot or this helper is ported to a
 # seed-built Blood tool): `--ratchet` and `--base` were removed from `lint` in `VERB_SPECS`
 # (`compiler/drive/cli_parse.blood`) and are rejected as `UnknownFlag` because K2 has no second
-# branch snapshot to pin yet, and `blood fmt` is not a CLI verb.
+# branch snapshot to pin yet.
 #
 # Semantics match `claim_plan` and `pkg_walk_names` (`compiler/drive_core/workspace/manifest.blood`):
 #   - Diff mode skips dot-prefixed entries, manifests, `unloaded` pathspecs, and files

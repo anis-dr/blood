@@ -156,6 +156,7 @@ pub fn default_capabilities(enc: PositionEncoding) -> ServerCapabilities {
         document_symbol_provider: true,
         workspace_symbol_provider: true,
         folding_range_provider: true,
+        document_formatting_provider: true,
     }
 }
 
@@ -346,6 +347,15 @@ priv fn collect_open_docs(s: Server) -> Vec<OpenDoc> {
     docs
 }
 
+/// Format the current overlay only. The edit ends in the original document,
+/// including a possible final line break. The client owns applying the edit.
+priv fn formatting_edits(doc: OpenDoc, enc: PositionEncoding) -> Vec<TextEdit> {
+    let text = blood.print.format_source(doc.text) ?? return []
+    if text == doc.text { return [] }
+    let end = doc.index.offset_to_position(doc.text, doc.text.len(), enc)
+    [TextEdit { range: Range { start: Position { line: 0, character: 0 }, end }, new_text: text }]
+}
+
 fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) -> Vec<LspEvent> {
     if s.cancelled.shift_remove(id) {
         return single_err_reply(id, ERR_REQUEST_CANCELLED, "request cancelled")
@@ -402,6 +412,14 @@ fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) 
                 action_event(LspAction.DocumentSymbols { id, doc, token })
             },
         }
+    }
+    if method == "textDocument/formatting" {
+        let params = std.json.decode<DocumentFormattingParams>(params_json) ?? return single_err_reply(id, ERR_INVALID_PARAMS, "invalid formatting params")
+        let edits = match s.docs.get_cloned(params.text_document.uri) {
+            .Some(doc) => formatting_edits(doc, s.encoding)
+            .None => []
+        }
+        return send_event(encode_rpc_response(rpc_ok(id, std.json.encode<Vec<TextEdit>>(edits))))
     }
     if method == "textDocument/foldingRange" {
         let params: FoldingRangeParams = try {
