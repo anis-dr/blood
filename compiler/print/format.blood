@@ -93,7 +93,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
     let hanging: Vec<(u64, u64)> = []
     for i in 0..ts.len {
         let t = ts[i]
-        let closing = plan[i].closes > 0
+        let closing = plan[i].closes
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
             active.truncate(active.len() - 1)
         }
@@ -104,7 +104,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
                 plan[i].until = owner.end
             }
             if owner.kind is .Infix { level } && level == plan[i].wrap {
-                let leading = ts[i + 1].fixed_gap || t.kind is blood.Tok.Punct { p: .And | .Or | .Pipe | .Coalesce }
+                let leading = leading_operator(ts, i)
                 plan[i].until = owner.end
                 plan[i + 1].until = owner.end
                 if owner.expanded && !plan[i + 1].comment {
@@ -139,11 +139,9 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         let line = !join && push_gap(mut out, src, prev, lo, indent, i == 0 && (first == 0 || first == 3 && src.byte(0) == 239), edge, closing, t.kind is .End, eol)?
         if t.kind is .End { break }
         if closing {
-            for n in 0..plan[i].closes.to_u64() {
-                let group = active.pop() ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
-                if !(group.kind is .Delimited) { fail blood.parse_gap(t.span.lo, "overlapping layout groups") }
-                if group.expanded { depth -= 1 }
-            }
+            let group = active.pop() ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
+            if !(group.kind is .Delimited) { fail blood.parse_gap(t.span.lo, "overlapping layout groups") }
+            if group.expanded { depth -= 1 }
         }
         let columns = plan[i].width.to_u64()
         if line || plan[i].line {

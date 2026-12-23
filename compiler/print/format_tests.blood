@@ -423,3 +423,67 @@ test "format permits a flat conditional ending in a cleanup" {
         assert_format("fn f(){if ok {$stmt} else {b()}}", want)?
     }
 }
+
+test "format classifies grouped blocks, closures and prefix expressions by their contents" {
+    for expr in ["!.Some(1)", "-.Zero", "((!.Some(1)))", "x - .Zero", "((.Some(1)))"] {
+        assert_format("fn f(){$expr}", "fn f() {\n  $expr\n}")?
+    }
+    let name = std.text.repeat("x", 64)
+    for pair in [
+        ("(({let a=1;a+2}))", "let a = 1;\n"),
+        ("call(({a,b=>use_it(a,b,$name)}))", "a, b =>\n"),
+        ("((provide {A,B,} {a()}))", "provide { A, B }"),
+        ("((quote {a()}))", "quote { a() }"),
+        ("((fetch().$name().result()[0]?))", ".result()[0]?"),
+        ("((fetch().$name().result()[1..2]))", ".result()[1..2]")
+    ] {
+        let out = format_source("fn f(){${pair.0}}")?
+        assert out.contains(pair.1)
+        assert format_source(out)? == out
+    }
+}
+
+test "format normalizes optional enum and pattern commas, keeping singletons" {
+    for pair in [
+        ("enum E{A(u64,u64,)}", "enum E{A(u64,u64)}"),
+        ("fn f(){let (a,b,)=x}", "fn f(){let (a,b)=x}"),
+        ("fn f(){let .A(a,b,)=x else {return}}", "fn f(){let .A(a,b)=x else {return}}"),
+        ("fn f(){match x{.A{a,b,c,}=>1}}", "fn f(){match x{.A{a,b,c}=>1}}"),
+        ("fn f(){match x{(.A(a,b,))=>1}}", "fn f(){match x{(.A(a,b))=>1}}"),
+        ("fn f(){match x{((a,b,))=>1}}", "fn f(){match x{((a,b))=>1}}")
+    ] {
+        let out = format_source(pair.0)?
+        assert out == format_source(pair.1)?
+        assert format_source(out)? == out
+    }
+    assert_format("fn f(){let (a,)=x}", "fn f() {\n  let (a,) = x\n}")?
+}
+
+test "format budgets the whole suffix attached to a closing delimiter" {
+    for pair in [
+        ("let .Some(v) = g(aaaa, ", ") else {"),
+        ("g(aaaa, ", ") catch {"),
+        ("g(aaaa, ", ") is"),
+        ("g(aaaa, ", ")? =="),
+        ("match x { .A(aaaa, ", ") => {"),
+        ("items[", "] ="),
+        ("let v: Pair<aaaa, ", "> =")
+    ] {
+        let match_arm = pair.0.starts_with("match")
+        let width = if match_arm { 4u64 + ".A(aaaa, ".len() } else { 2 + pair.0.len() }
+        let name = std.text.repeat("x", 81 - width - pair.1.len())
+        let tail = match pair.1 {
+            ") else {" => " return }"
+            ") catch {" => " e => return }"
+            ") is" => " .Some(v)"
+            ") => {" => " y } }"
+            _ => " b"
+        }
+        let out = format_source("fn f(){${pair.0}$name${pair.1}$tail}")?
+        for line in out.lines() { assert line.len() <= 80 }
+        assert format_source(out)? == out
+    }
+    let out = format_source("fn f(){let .Some(unsorted_b) = radix_msd_count_scan<T>(xs, sh, exact, 1024, mut c) else { return false };}")?
+    assert out.contains("radix_msd_count_scan<T>(\n")
+    assert out.contains(") else {\n")
+}

@@ -11,7 +11,7 @@ priv fn mark_pipes(index: [TokenBlock], ts: [blood.SourceToken], mut plan: Vec<L
         plan[open].kind = .Pipes
         plan[open].mate = close.to_u32()
         plan[close].mate = open.to_u32()
-        plan[close].closes = 1
+        plan[close].closes = true
         plan[close].pipe_close = true
     }
 }
@@ -33,9 +33,16 @@ priv fn mark_types(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
         }
     }
     for pat in tree.pats {
-        if pat.kind is .Or { alts } {
-            let start = token_at(index, pat.span.lo)
-            let end = token_at(index, pat.span.hi)
+        if pat.kind is .Tuple { items } {
+            let open = tuple_open(index, ts, plan, pat.span)
+            plan[open].kind = if items.len() == 1 { .SingleTuple } else { .Tuple }
+        } else if pat.kind is .Variant | .QuoteVariant {
+            let (_, end) = ungroup(ts, plan, token_at(index, pat.span.lo), token_at(index, pat.span.hi))
+            let braced = pat.kind is .Variant { braced: true, .. } | .QuoteVariant
+            let open = ending_group(ts, plan, end, if braced { .RBrace } else { .RParen })
+            if open + 1 < ts.len { plan[open].kind = if braced { .Row } else { .Call } }
+        } else if pat.kind is .Or { alts } {
+            let (start, end) = ungroup(ts, plan, token_at(index, pat.span.lo), token_at(index, pat.span.hi))
             nest_group(mut groups, mut plan, start, end, .Infix { level: 13 })
             for alt in alts {
                 let pipe = token_at(index, tree.pats[alt.index()].span.hi)
@@ -84,7 +91,7 @@ priv fn mark_gaps(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>) {
             plan[i].value = false
         }
         if plan[i].mate.to_u64() > i { stack.push(i) }
-        if plan[i].closes > 0 { let _ = stack.pop() ?? continue }
+        if plan[i].closes { let _ = stack.pop() ?? continue }
     }
 }
 

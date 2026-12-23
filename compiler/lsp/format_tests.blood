@@ -94,3 +94,19 @@ test "range formatting verifies comma edits against the entire unsaved file" {
         assert formatting_edits(other, enc, .Some(selection)).is_empty()
     }
 }
+
+test "whole and range formatting respect parser decisions in unsaved expressions" {
+    let enc = PositionEncoding.Utf16
+    let selection = Range { start: Position { line: 0, character: 1 }, end: Position { line: 0, character: 3 } }
+    let name = std.text.repeat("v", 70)
+    for expr in ["both(count\n < limit,size > (limit+1))", "Flag.Empty<u8>\nis .Empty", "if return\n{}", "both(a<b,c>$name)", "(({let a=1;a+2}))", "let (a,b,)=x"] {
+        let src = "fn f(){$expr}"
+        let want = blood.print.format_source(src)?
+        let doc = OpenDoc { uri: "file:///w/a.blood", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
+        for range in [Option.Some(selection), Option.None] {
+            let edits = formatting_edits(doc, enc, range)
+            assert edits.len() == 1
+            assert apply_ranged_change(src, doc.index, edits[0].range, edits[0].new_text, enc)? == want
+        }
+    }
+}
