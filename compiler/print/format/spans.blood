@@ -98,6 +98,7 @@ priv fn mark_gaps(src: str, ts: [blood.SourceToken], mut nodes: Vec<DocToken>) {
         }
         if i > 0 {
             let prev = ts[i - 1]
+            if stack.is_empty() && prev.kind is blood.Tok.Punct { p: .Semi } && !(t.kind is .End) { nodes[i].gap = .Hard }
             nodes[i].space = !(t.kind is .End) && (layout_space(ts, nodes, i) || punctuation_needs_gap(src, prev, t))
             nodes[i].breaks_chain = nodes[i].gap is .Hard && (nodes[i].wrap > 0 || nodes[i - 1].wrap > 0 || nodes[i].receiver || nodes[i - 1].receiver)
             if !stack.is_empty() {

@@ -52,6 +52,7 @@ priv struct DocToken {
     priv paragraph: bool = false
     priv after_attr: bool = false
     priv trailing: bool = false
+    priv wrapper: bool = false
     priv closes: bool = false
     priv value: bool = false
     priv space: bool = false

@@ -7,7 +7,6 @@ priv struct Measure {
     priv reason: BreakReason
     priv nested: u8 = 0
     priv multiline: bool = false
-    priv overlong: bool = false
 }
 
 @inline
@@ -49,9 +48,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], nodes: [DocToken], com
                 if last > 0 && ts[last].kind is blood.Tok.Punct { p: .Comma | .Semi } && !nodes[last].comment {
                     minimum += sizes[last - 1].width.to_u64()
                 }
-                if !fits(0, minimum) {
-                    sizes[i].overlong = true
-                } else {
+                if fits(0, minimum) {
                     flat += cells
                     sizes[i - 1].flat = flat
                 }
@@ -78,10 +75,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], nodes: [DocToken], com
         sizes[i].flat = flat
         if hard && !stack.is_empty() {
             let parent = stack[stack.len() - 1]
-            if sizes[parent].reason is .Fit {
-                sizes[parent].reason = if nodes[i].comment { .Comment } else if t.separator { .Separator }
-                    else if t.fixed_gap { .Grammar } else if sizes[i].multiline { .Literal } else { .Required }
-            }
+            sizes[parent].reason = .Required
         }
         if nodes[i].mate.to_u64() > i {
             stack.push(i)
@@ -95,7 +89,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], nodes: [DocToken], com
             let open = stack.pop() ?? continue
             if nodes[open].kind is .Call | .Record && sizes[open].nested >= 2 && sizes[open].reason is .Fit
                 && flat - sizes[open].flat + 1 > STYLE.nested_columns {
-                sizes[open].reason = .Dense
+                sizes[open].reason = .Required
             }
             if !stack.is_empty() && i > open + 1 && nodes[open].kind is .Call | .Record | .Choice {
                 let parent = stack[stack.len() - 1]
@@ -108,6 +102,21 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], nodes: [DocToken], com
         }
     }
     sizes
+}
+
+/// Last token on a broken group's first line. A brace closure owns its
+/// binders through the arrow, even when the body moves to the next line.
+priv fn first_line(ts: [blood.SourceToken], doc: Document, open: u64) -> u64 {
+    let close = group_end(doc.nodes, open)
+    if close == open + 1 { return close }
+    if !(doc.nodes[open].kind is .Closure) { return open }
+    let i = open + 1
+    while i < close {
+        if doc.nodes[i].gap is .Hard { return i - 1 }
+        if ts[i].kind is blood.Tok.Punct { p: .FatArrow } { return i }
+        i = group_end(doc.nodes, i) + 1
+    }
+    open
 }
 
 /// Include the suffix that must stay on this line when its parent
@@ -125,7 +134,7 @@ priv fn flat_through(ts: [blood.SourceToken], doc: Document, plan: [Placement], 
             return doc.sizes[i - 1].flat + 1
         }
         if next is blood.Tok.Punct { p: .LBrace } {
-            return if group_end(doc.nodes, i) == i + 1 { doc.sizes[i + 1].flat } else { doc.sizes[i].flat }
+            return doc.sizes[first_line(ts, doc, i)].flat
         }
         // A postfix call or index can split only after the opener.
         // Empty calls have no split point at all.
@@ -137,6 +146,22 @@ priv fn flat_through(ts: [blood.SourceToken], doc: Document, plan: [Placement], 
         // The first field access on a record has no receiver break.
         if doc.nodes[i].receiver && !doc.nodes[i].method && i + 1 < ts.len && !doc.nodes[i + 1].comment {
             i += 2
+            continue
+        }
+        // A guard and its arrow share the line with a short arm value.
+        // Stop at the first place a structured value can break instead.
+        if next is blood.Tok.Punct { p: .FatArrow } && i + 1 < ts.len && doc.nodes[i + 1].value {
+            i += 1
+            let stop = doc.nodes[i].until.to_u64()
+            while i < stop {
+                if doc.nodes[i].gap is .Hard || doc.nodes[i].method || doc.nodes[i].wrap > 0 { break }
+                if doc.nodes[i].mate.to_u64() > i {
+                    let last = first_line(ts, doc, i)
+                    if last != group_end(doc.nodes, i) { return doc.sizes[last].flat }
+                    i = last
+                }
+                i += 1
+            }
             continue
         }
         if next is blood.Tok.Punct { p: .Question | .FatArrow } || next is blood.Tok.Keyword { k: .Else } || next is blood.Tok.Context { k: .Catch } {

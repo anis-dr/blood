@@ -24,10 +24,9 @@ priv fn push_doc(mut out: SourceLayout, depth: u64, raw: str) fails { blood.Reje
     }
 }
 
-/// No fitting or break choices here. The same resolved operations produce
-/// the verified bytes in source and explanation modes.
+/// Emit the resolved operations without making new layout choices.
 priv fn emit_layout(src: str, ts: [blood.SourceToken], doc: Document, move layout: Layout, limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
-    let out = SourceLayout { text: std.text.with_capacity(src.len()), limit, work: layout.work, trace: move layout.trace }
+    let out = SourceLayout { text: std.text.with_capacity(src.len()), limit, work: layout.work }
     push_source(mut out, 0, src[0..doc.start])?
     let note = 0u64
     let i = 0u64

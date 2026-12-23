@@ -10,12 +10,18 @@ priv fn exec_fmt(request: FmtRequest) -> (str, u8) needs { std.sys.Fs, std.sys.E
     }
     match request {
         .Config => (blood.print.format_config(), 0)
-        .Stdin { mode, path } => {
+        .Stdin { mode, path, fragment } => {
             if path is .Some(file) && !blood.drive_core.format_path_supported(file) { return ("fmt: unsupported backslash in path\n", 2) }
             let raw = std.sys.Stdio.read_all_bytes(blood.print.FORMAT_MAX_BYTES) ?? return ("fmt: cannot read stdin (16 MiB limit)\n", 2)
             let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return ("fmt: stdin is not UTF-8\n", 2)
-            let name = blood.drive_core.format_name(fmt_buffer_path(path), src)
-            fmt_named_text("-", name, src, mode)
+            let buffer = fmt_buffer_path(path)
+            match fmt_buffer_ignored(buffer) {
+                .Ok(true) => return (if mode is .Write { src.clone() } else { "" }, 0)
+                .Ok(false) => ()
+                .Err(why) => return ("fmt: $why\n", 2)
+            }
+            let name = blood.drive_core.format_name(buffer, src)
+            fmt_named_text("-", name, src, mode, fragment)
         }
         .Files { paths, mode } => fmt_paths(paths, mode)
     }
@@ -27,6 +33,7 @@ priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8) needs { std.sys.Fs, 
     let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? return ("fmt: cannot determine working directory\n", 2) }
     let pending: Vec<str> = []
     let seen = Set.new<str>()
+    let rules = FormatIgnores {}
     let output = ""
     let code = 0u8
     for path in paths {
@@ -41,7 +48,7 @@ priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8) needs { std.sys.Fs, 
     while i < pending.len() {
         let path = pending[i].clone()
         i += 1
-        let (message, status) = fmt_path(cwd, path, i <= paths.len, mut pending, mut seen, mode)
+        let (message, status) = fmt_path(cwd, path, i <= paths.len, mut pending, mut seen, mut rules, mode)
         // Never mix patches and diagnostics in a failed batch.
         if patch && status == 2 && code != 2 { output = "" }
         if !patch || code != 2 || status == 2 { output.push(message) }
@@ -63,7 +70,7 @@ priv fn fmt_stored_path(path: str, stat: std.sys.Stat) -> Option<str> needs { st
     std.sys.Fs.darwin_path(fd)
 }
 
-priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
+priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, mut rules: FormatIgnores, mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
     let patch = mode is .Diff
     let flavor = std.path.host_flavor()
     // Validate every directory component before lexical normalization can
@@ -96,6 +103,11 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     if explicit && std.os.target() is .MacOs && stat.kind is .File | .Dir {
         clean = fmt_stored_path(clean, stat) ?? return ("fmt: cannot resolve stored path $clean\n", 2)
     }
+    match fmt_ignored(mut rules, clean) {
+        .Ok(true) => return ("", 0)
+        .Ok(false) => ()
+        .Err(why) => return ("fmt: $why\n", 2)
+    }
     let rel = std.path.relative_in(flavor, cwd, clean)
     let outside = rel.starts_with("../") || rel == ".." || std.path.is_abs_in(flavor, rel)
         || (flavor is .Windows && rel.starts_with("..\\"))
@@ -103,7 +115,6 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     let path = if outside { clean.clone() } else { rel }
     if !seen.insert_str_view(clean) { return ("", 0) }
     if stat.kind is .Dir {
-        if mode is .Explain { return ("fmt: --explain requires one file or stdin\n", 2) }
         let entries = std.sys.Fs.list(clean) ?? return ("fmt: cannot list $path\n", 2)
         let children: Vec<str> = []
         for entry in entries {
@@ -163,12 +174,14 @@ priv fn fmt_buffer_path(path: Option<str>) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn fmt_text(input: Option<str>, src: str, mode: FmtMode) -> (str, u8) {
-    fmt_named_text(input ?? "-", blood.drive_core.format_name(input, src), src, mode)
+    fmt_named_text(input ?? "-", blood.drive_core.format_name(input, src), src, mode, false)
 }
 
-priv fn fmt_named_text(path: str, name: str, src: str, mode: FmtMode) -> (str, u8) {
-    let output = if mode is .Explain { blood.print.FormatOutput.Explain } else { blood.print.FormatOutput.Source }
-    let out = try { blood.drive_core.format_input(name, src, output)? } catch {
+priv fn fmt_named_text(path: str, name: str, src: str, mode: FmtMode, fragment: bool) -> (str, u8) {
+    let out = try {
+        if fragment { blood.print.format_document(src, .Fragment)? }
+        else { blood.drive_core.format_input(name, src)? }
+    } catch {
         blood.Rejected { diags } => {
             if diags.len() > 0 {
                 let d = diags[0]
@@ -179,7 +192,7 @@ priv fn fmt_named_text(path: str, name: str, src: str, mode: FmtMode) -> (str, u
             return ("fmt: cannot parse $path\n", 2)
         }
     }
-    if mode is .Write | .Explain { return (out, 0) }
+    if mode is .Write { return (out, 0) }
     if src == out { return ("", 0) }
     if mode is .Diff {
         let label = if std.path.host_flavor() is .Windows { path.replace("\\", "/") } else { path.clone() }

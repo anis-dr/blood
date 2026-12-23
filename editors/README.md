@@ -61,6 +61,14 @@ To test locally in Zed:
 2. Temporarily set `repository` in `editors/zed/extension.toml` to that local repository's `file://` URL and `rev` to the commit containing `src/parser.c`.
 3. In Zed, run **zed: install dev extension** and select `editors/zed/`.
 
+## Helix
+
+Merge [languages.toml](./helix/languages.toml) into your Helix language configuration
+and put a compiler with `blood lsp` on PATH. Run `hx --health blood` to check discovery.
+Use `:format` for the whole buffer.
+Blood also advertises range formatting over LSP. The server reads `.bloodfmtignore`
+for named files on each formatting request.
+
 ## Neovim
 
 See [editors/nvim/README.md](./nvim/README.md) for the bundled `blood lsp` configuration, filetype detection (`ftdetect/blood.lua`) and `nvim-treesitter` registration.

@@ -611,6 +611,26 @@ pub fn parse_data_expr(src: str) -> (Surface, SurfaceExprId) fails { Rejected } 
     (tree, root)
 }
 
+/// Parse a statement sequence at its actual offsets. Only the parser sees
+/// the zero-width closing brace. An earlier close must not truncate input.
+pub fn parse_fragment_with_tokens(src: str) -> (Surface, Vec<SourceToken>) fails { Rejected } {
+    parse_check_src_len(src.len)?
+    let tree = new_surface_for(src.len)
+    let c = ParseCursor { tokens: lex_for_parse_docs(src, mut tree.docs)?, pos: 0 }
+    if !tree.docs.is_empty() { fail parse_gap(tree.docs[0].span.lo, "a doc comment requires a declaration") }
+    let end = c.tokens.len() - 1
+    let eof = c.tokens[end].clone()
+    c.tokens.push(move eof)
+    c.tokens[end].kind = .Punct { p: .RBrace }
+    let start = peek_lo(c)
+    let _ = parse_brace_rest(mut c, mut tree, start)?
+    if c.pos != end + 1 { fail parse_gap(c.last_hi, "unexpected closing brace in fragment") }
+    c.tokens.truncate(end + 1)
+    c.tokens[end].kind = .End
+    let tokens = source_tokens(src, tree, c.tokens)
+    (tree, tokens)
+}
+
 /// Retain the same parser decisions for a manifest's bare expression.
 pub fn parse_data_with_tokens(src: str) -> (Surface, Vec<SourceToken>) fails { Rejected } {
     let (tree, _, raw) = parse_data_body(src)?

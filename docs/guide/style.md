@@ -21,8 +21,8 @@ let names = [entry.name.clone() for entry in entries if entry.ok]
 The `.clone()` stays: each name belongs to the new list, and the copy is worth
 seeing.
 
-`blood fmt` uses four spaces per level. `blood fmt --print-config` lists the rules. `blood fmt --explain main.blood`
-explains layout without writing.
+Use `blood fmt` for files and `blood fmt --fragment -` for statements on stdin.
+Blocks and continuations use four spaces. `blood fmt --print-config` lists the rules.
 
 ## Everyday idioms
 

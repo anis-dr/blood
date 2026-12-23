@@ -15,36 +15,10 @@ priv const STYLE: FormatPolicy = FormatPolicy { indent: "    ", columns: 80, bla
 
 /// Mandatory breaks take priority over fitting a group at its actual column.
 @derive(Copy)
-priv enum BreakReason {
-    Fit, Body, Concurrent, Update, Attribute, Comment, Separator, Grammar, Literal, Child, Required, Header, Choice, Ladder, Dense
-}
+priv enum BreakReason { Fit, Child, Required }
 
 priv fn group_rule(kind: LayoutKind, trailing: bool) -> BreakReason {
-    match kind {
-        .Block | .Arms => .Body
-        .Concurrent if trailing => .Concurrent
-        _ => .Fit
-    }
-}
-
-priv fn rule_name(rule: BreakReason) -> str {
-    match rule {
-        .Fit => "inline when it fits"
-        .Body => "multiline when nonempty"
-        .Concurrent => "multiline with a trailing comma"
-        .Update => "record update"
-        .Attribute => "field attribute"
-        .Comment => "line comment"
-        .Separator => "newline separates elements"
-        .Grammar => "grammar requires the line break"
-        .Literal => "multiline literal"
-        .Child => "nested group requires a break"
-        .Required => "required line break"
-        .Header => "declaration exceeds the margin"
-        .Choice => "multiline conditional"
-        .Ladder => "else if ladder"
-        .Dense => "multiple nested groups over ${STYLE.nested_columns} columns"
-    }
+    if kind is .Block | .Arms || kind is .Concurrent && trailing { .Required } else { .Fit }
 }
 
 priv fn comma_list(kind: LayoutKind) -> bool {
@@ -68,7 +42,10 @@ pub fn format_config() -> str {
     for pair in [("records", LayoutKind.Record), ("calls", LayoutKind.Call), ("lists", LayoutKind.List),
         ("signatures", LayoutKind.Signature), ("tuples", LayoutKind.Tuple), ("generics", LayoutKind.Angles),
         ("blocks", LayoutKind.Block), ("concurrent_arms", LayoutKind.Concurrent)] {
-        out.push("${pair.0} = ${rule_name(group_rule(pair.1, true))}\n")
+        let rule = if group_rule(pair.1, false) is .Required { "multiline when nonempty" }
+            else if group_rule(pair.1, true) is .Required { "multiline with a trailing comma" }
+            else { "inline when it fits" }
+        out.push("${pair.0} = $rule\n")
     }
     out.push("width = Unicode display cells\nassignments = break after = if the value fits on the next line\n")
     out.push("conditionals = expand else if ladders\nnested_groups = split calls and records over ${STYLE.nested_columns} columns with multiple nested groups\n")

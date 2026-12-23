@@ -4,7 +4,7 @@ namespace blood.print
 /// The native counters include parsing, layout, emission and verification.
 test "format work counts" {
     provide { std.sys.Host } {
-        let out = format_document("fn f(){g(1,2)}", false, .Source)?
+        let out = format_bounded("fn f(){g(1,2)}", FORMAT_MAX_BYTES, .File)?
         assert out.text == "fn f() {\n    g(1, 2)\n}\n"
         // Thirteen tokens including EOF. Each pass evaluates the
         // function header, parameter list, body and nested call.
@@ -23,7 +23,7 @@ test "format work counts" {
             let src = std.sys.Fs.read_text(path)?
             let count = std.perf.heap_allocs()
             let size = std.perf.heap_bytes()
-            let result = format_document(src, false, .Source)?
+            let result = format_bounded(src, FORMAT_MAX_BYTES, .File)?
             allocs += std.perf.heap_allocs() - count
             bytes += std.perf.heap_bytes() - size
             files += 1

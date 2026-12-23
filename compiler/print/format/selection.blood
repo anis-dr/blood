@@ -16,7 +16,7 @@ priv struct ItemSelection {
 pub fn format_items(src: str, lo: u64, hi: u64) -> Option<(blood.TextSpan, str)> fails { blood.Rejected } {
     if src.len() > FORMAT_MAX_BYTES { fail blood.parse_gap(0, "source exceeds format byte limit") }
     if hi < lo || hi > src.len() { return .None }
-    let (tree, ts) = parse_source(src, false)?
+    let (tree, ts) = parse_source(src, .File)?
     let index = token_index(ts)
     let first = tree.items.len()
     let last = 0u64
@@ -50,7 +50,7 @@ pub fn format_items(src: str, lo: u64, hi: u64) -> Option<(blood.TextSpan, str)>
     if trailing > 0 { end = next }
     let suffix = src.len() - end
     let items = ItemSelection { first_token, last, start, suffix, leading, trailing }
-    let result = format_parsed(src, FORMAT_MAX_BYTES, false, move tree, move ts, .Some(items), .Source)?
+    let result = format_parsed(src, FORMAT_MAX_BYTES, .File, move tree, move ts, .Some(items))?
     let text = move result.text
     if text == src { return .None }
     .Some((blood.TextSpan { lo: start.to_u32(), hi: end.to_u32() }, text[start..text.len() - suffix].clone()))
@@ -64,8 +64,8 @@ priv fn render_items(src: str, tree: blood.Surface, ts: [blood.SourceToken], ite
     let lo = ts[items.first_token].span.lo
     let hi = tree.items[items.last].span.hi
     let body = src[lo.to_u64()..hi.to_u64()]
-    let (part, tokens) = parse_source(body, false)?
-    let out = render_source(body, tokens, part, token_index(tokens), limit, eol, false)?
+    let (part, tokens) = parse_source(body, .File)?
+    let out = render_source(body, tokens, part, token_index(tokens), limit, eol)?
     let base = items.first_token.to_u32()
     for comma in mut out.commas { comma.at += base }
     let end = out.text.len() - eol.len()

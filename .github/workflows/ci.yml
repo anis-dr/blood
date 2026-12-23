@@ -617,6 +617,11 @@ jobs:
           cp package.blood workspace.blood compiler/check/fails.blood std/perf.blood "$sample/"
           "$compiler" fmt "$sample"
           "$compiler" fmt --check "$sample"
+          printf 'let x=1+2' | "$compiler" fmt --fragment - > "$sample/out"
+          printf 'let x = 1 + 2\n' | cmp - "$sample/out"
+          printf 'broken.blood\n' > "$sample/.bloodfmtignore"
+          printf 'fn broken(' > "$sample/broken.blood"
+          "$compiler" fmt --check "$sample" "$sample/broken.blood"
       - name: New binary runs std/core_tests.blood
         env:
           BLOOD_DB: ${{ runner.temp }}/pr-store

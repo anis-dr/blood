@@ -37,7 +37,8 @@ test "fmt walks paths once including build sources and validates manifests witho
         assert status == 1 && report.split("would format").len() == 4
         let pending: Vec<str> = []
         let seen = Set.new<str>()
-        assert fmt_path("$root/target", file, true, mut pending, mut seen, .Diff).1 == 2
+        let rules = FormatIgnores {}
+        assert fmt_path("$root/target", file, true, mut pending, mut seen, mut rules, .Diff).1 == 2
         let (patch, code) = fmt_text(.Some("build/a file.blood"), "fn f(){1}", .Diff)
         assert code == 1 && patch.contains("@@") && patch.contains("+    1")
         assert std.sys.Fs.read_text(file)? == "fn f(){1}"
@@ -81,7 +82,7 @@ test "fmt emits portable patch labels or refuses ambiguous paths" {
         }
         if !(std.path.host_flavor() is .Windows) {
             let bad = "a\\b.blood"
-            for mode in [FmtMode.Write, FmtMode.Check, FmtMode.Diff, FmtMode.Explain] {
+            for mode in [FmtMode.Write, FmtMode.Check, FmtMode.Diff] {
                 let (error, status) = exec_fmt(.Stdin { mode, path: .Some(bad.clone()) })
                 assert status == 2 && error.contains("backslash")
             }
@@ -139,7 +140,7 @@ test "fmt uses stored macOS names for manifests, directory aliases and hard link
     }
 }
 
-test "fmt explains one file without writing and distinguishes a dash file from stdin" {
+test "fmt checks one file without writing and distinguishes a dash file from stdin" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -148,16 +149,15 @@ test "fmt explains one file without writing and distinguishes a dash file from s
         let src = "fn f(){put(Point{x:1,y:2,z:3})}"
         std.sys.write_text(path, src)?
         assert exec_fmt(.Config) == (blood.print.format_config(), 0u8)
-        let (report, code) = exec_fmt(.Files { paths: [path.clone()], mode: .Explain })
-        assert code == 0 && report.contains("call inline") && report.contains("record inline")
+        let (report, code) = exec_fmt(.Files { paths: [path.clone()], mode: .Check })
+        assert code == 1 && report.contains("would format")
         assert std.sys.Fs.read_text(path)? == src
-        assert fmt_paths([root.clone()], .Explain).1 == 2
         let manifest = "Package{name:\"demo\"}"
-        assert fmt_text(.None, manifest, .Explain).1 == 0
-        assert fmt_text(.Some("-"), manifest, .Explain).1 == 2
-        assert fmt_text(.Some("package.blood"), "Package{unknown:42}", .Explain).1 == 2
+        assert fmt_text(.None, manifest, .Write).1 == 0
+        assert fmt_text(.Some("-"), manifest, .Check).1 == 2
+        assert fmt_text(.Some("package.blood"), "Package{unknown:42}", .Check).1 == 2
         std.sys.write_text(path, "fn f(){")?
-        assert fmt_paths([path.clone()], .Explain).1 == 2
+        assert fmt_paths([path.clone()], .Check).1 == 2
         assert std.sys.Fs.read_text(path)? == "fn f(){"
     }
 }
@@ -170,6 +170,38 @@ test "fmt named stdin matches generated layouts and accepts their fixed points" 
             let path = Option.Some(sample.path.clone())
             assert fmt_text(path, sample.input, .Write) == (sample.expected.clone(), 0u8)
             assert fmt_text(path, sample.expected, .Check) == ("", 0u8)
+        }
+    }
+}
+
+test "fmt ignores literal ancestor paths for directories, explicit files and unsaved buffers" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt-ignore")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.os.mkdir_all("$root/src/cache")?
+        std.sys.write_text("$root/.bloodfmtignore", " # generated\r\nsrc/cache/\r\nsrc/a file.blood\r\n")?
+        std.sys.write_text("$root/src/.bloodfmtignore", "b.blood\n")?
+        std.sys.write_text("$root/src/cache/.bloodfmtignore", "../invalid")?
+        for name in ["cache/bad.blood", "a file.blood", "b.blood"] {
+            let file = "$root/src/$name"
+            std.sys.write_text(file, "fn broken(")?
+            for mode in [FmtMode.Check, FmtMode.Write] {
+                assert fmt_paths([file.clone(), root.clone()], mode) == ("", 0u8)
+            }
+            assert fmt_buffer_ignored(.Some(file.clone())) is .Ok(true)
+            assert std.sys.Fs.read_text(file)? == "fn broken("
+        }
+        assert fmt_buffer_ignored(.Some("$root/src/cache/new.blood")) is .Ok(true)
+        assert fmt_buffer_ignored(.Some("$root/src/cached.blood")) is .Ok(false)
+        let keep = "$root/src/cached.blood"
+        std.sys.write_text(keep, "fn keep(){1}")?
+        assert fmt_paths([root.clone()], .Check).1 == 1
+        for rule in ["../bad", "/bad", "a//b", "a/./b", "*.blood", "!file"] {
+            std.sys.write_text("$root/.bloodfmtignore", rule)?
+            assert fmt_paths([keep.clone()], .Write).1 == 2
+            assert fmt_buffer_ignored(.Some(keep.clone())) is .Err
+            assert std.sys.Fs.read_text(keep)? == "fn keep(){1}"
         }
     }
 }

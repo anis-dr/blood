@@ -389,7 +389,7 @@ pub fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<R
             return [TextEdit { range: Range { start, end }, new_text }]
         }
     }
-    let text = blood.drive_core.format_input(name, doc.text, .Source) ?? return []
+    let text = blood.drive_core.format_input(name, doc.text) ?? return []
     if text == doc.text { return [] }
     let end = doc.index.offset_to_position(doc.text, doc.text.len(), enc)
     [TextEdit { range: Range { start: Position { line: 0, character: 0 }, end }, new_text: text }]

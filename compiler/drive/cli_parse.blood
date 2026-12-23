@@ -75,7 +75,7 @@ pub const VERB_SPECS: [VerbSpec; 19] = [
     VerbSpec { kind: CommandVerb.Load, verb: "load", args_help: "[--stage-only] DIR", flags: "--stage-only", store_policy: StorePolicy.ReadOnly, stage: blood.drive_core.ProfileStage.Stage, identity: true },
     VerbSpec { kind: CommandVerb.Check, verb: "check", args_help: "[PATH|SYM...]", flags: "", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Check, identity: true },
     VerbSpec { kind: CommandVerb.Lint, verb: "lint", args_help: "[--fix [--dry-run]] [--dead [--entry NAME]...] [NAME|FILE...]", flags: "--fix --dry-run --dead --entry=+", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Check, identity: true },
-    VerbSpec { kind: CommandVerb.Fmt, verb: "fmt", args_help: "[--check] [--diff] [--stdin-filepath PATH] (PATH... | - | --stdin) | --print-config | --explain [--stdin-filepath PATH] (FILE | - | --stdin)", flags: "--check --diff --stdin --stdin-filepath= --print-config --explain", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.Check, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
+    VerbSpec { kind: CommandVerb.Fmt, verb: "fmt", args_help: "[--check] [--diff] [--stdin-filepath PATH] (PATH... | - | --stdin) | --print-config | [--check] [--diff] --fragment (- | --stdin)", flags: "--check --diff --stdin --stdin-filepath= --print-config --fragment", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.Check, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
     VerbSpec { kind: CommandVerb.Test, verb: "test", args_help: "[TARGET...] [-k TEXT]... [--exact] [--tag TAG]... [--skip-tag TAG]... [-x | --fail-fast] [--all-reaching] [--list] [--last] [--failed] [--dev | --release] [--guard[=underflow]] [--asan | --tsan | --ubsan] [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm|native] [--trace] [--timeout SEC|TEST=SEC]... [--show-output] [--update] [--slowest N]", flags: "--all-reaching --timeout=+ -k=+ --exact --tag=+ --skip-tag=+ -x --fail-fast --show-output --update --list --last --failed --dev --release --guard? --asan --tsan --ubsan --trace --seed= --seeds= --fuzz= --engine= --replay= --slowest= --trials= --shrink-probes=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
     VerbSpec { kind: CommandVerb.Bench, verb: "bench", args_help: "[-k SUBSTR] [--samples N] [--warmup-ms MS] [--min-ms MS] [--hw] [--compare REF] [--save PATH|NAME] [--sums TSV] [--twin NAME] [FILE|DIR|NAME...]", flags: "-k= --samples= --warmup-ms= --min-ms= --hw --save= --compare= --sums= --twin=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
     VerbSpec { kind: CommandVerb.Show, verb: "show", args_help: "[--sig [--docs] | --docs | --callers [--kind calls|types|traits|impls|all] | --expanded] [--all] SYM...", flags: "--sig --docs --callers --expanded --all --kind=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false },
@@ -91,11 +91,11 @@ pub const VERB_SPECS: [VerbSpec; 19] = [
 pub enum Apply { Commit, DryRun }
 
 @derive(Copy)
-pub enum FmtMode { Write, Check, Diff, Explain }
+pub enum FmtMode { Write, Check, Diff }
 
 pub enum FmtRequest {
     Config
-    Stdin { mode: FmtMode, path: Option<str> }
+    Stdin { mode: FmtMode, path: Option<str>, fragment: bool = false }
     Files { paths: Vec<str>, mode: FmtMode }
 }
 
@@ -939,9 +939,9 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
             }
             let check = split.switches.contains("--check")
             let patch = split.switches.contains("--diff")
-            let explain = split.switches.contains("--explain")
+            let fragment = split.switches.contains("--fragment")
             if split.switches.contains("--print-config") {
-                if stdin || !paths.is_empty() || check || patch || explain {
+                if stdin || !paths.is_empty() || check || patch || fragment {
                     fail CliError.BadOperand { verb: "fmt", arg: "--print-config", want: "--print-config accepts no input or other formatting mode", refusal: true }
                 }
                 Command.Fmt { request: .Config }
@@ -950,13 +950,13 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                     fail CliError.BadOperand { verb: "fmt", arg: "-", want: "one or more paths or stdin alone" }
                 }
                 if !stdin && paths.is_empty() { fail CliError.MissingOperand { verb: "fmt", what: "PATH or stdin (-)" } }
-                if explain && (check || patch || paths.len() > 1) {
-                    fail CliError.BadOperand { verb: "fmt", arg: "--explain", want: "--explain accepts one file or stdin without --check or --diff", refusal: true }
+                if fragment && (!stdin || hint is .Some) {
+                    fail CliError.BadOperand { verb: "fmt", arg: "--fragment", want: "unnamed stdin (- or --stdin)", refusal: true }
                 }
-                let mode = if explain { FmtMode.Explain } else if patch { FmtMode.Diff } else if check { FmtMode.Check } else { FmtMode.Write }
+                let mode = if patch { FmtMode.Diff } else if check { FmtMode.Check } else { FmtMode.Write }
                 if stdin {
                     // Zed supplies this placeholder for a buffer without an absolute path.
-                    Command.Fmt { request: .Stdin { mode, path: if hint == .Some("Untitled") { .None } else { hint } } }
+                    Command.Fmt { request: .Stdin { mode, fragment, path: if hint == .Some("Untitled") { .None } else { hint } } }
                 } else { Command.Fmt { request: .Files { paths, mode } } }
             }
         }
@@ -1080,7 +1080,7 @@ pub const EVERYDAY_VERBS: [EverydayVerb; 13] = [
     EverydayVerb { verb: "build", blurb: "compile binary, shared lib, wasm, or IR (-o, --dev, --opt, --lto, --pgo, --asan/--tsan/--ubsan)" },
     EverydayVerb { verb: "run", blurb: "build and run an entry or .blood script (--release, -- ARGS...)" },
     EverydayVerb { verb: "lint", blurb: "soundness, style & dead-code lints (--fix)" },
-    EverydayVerb { verb: "fmt", blurb: "format paths or stdin (-), list style rules with --print-config or explain one file with --explain" },
+    EverydayVerb { verb: "fmt", blurb: "format paths or stdin (-), list style rules with --print-config or format statements with --fragment -" },
     EverydayVerb { verb: "map", blurb: "workspace tree, module deps & outline (many PATH|GLOB)" },
     EverydayVerb { verb: "show", blurb: "inspect symbols in one call: source, --sig, --callers" },
     EverydayVerb { verb: "profile", blurb: "1-screen runtime + compiler performance diagnosis" },

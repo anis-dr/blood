@@ -23,17 +23,17 @@ pub fn format_name(path: Option<str>, src: str) -> str {
 }
 
 pub fn format_file(path: str, src: str) -> str fails { blood.Rejected } {
-    format_input(std.path.file_name(path) ?? "", src, .Source)?
+    format_input(std.path.file_name(path) ?? "", src)?
 }
 
-pub fn format_input(name: str, src: str, output: blood.print.FormatOutput) -> str fails { blood.Rejected } {
+pub fn format_input(name: str, src: str) -> str fails { blood.Rejected } {
     if src.len() > blood.print.FORMAT_MAX_BYTES { fail blood.parse_gap(0, "source exceeds format byte limit") }
     let data = is_manifest_name(name)
     let workspace = name == "workspace.blood"
     if data { validate_manifest(src, workspace)? }
-    let result = blood.print.format_document(src, data, output)?
-    if data && result.text != src { validate_manifest(result.text, workspace)? }
-    if output is .Explain { move result.explanation } else { move result.text }
+    let result = blood.print.format_document(src, if data { .Manifest } else { .File })?
+    if data && result != src { validate_manifest(result, workspace)? }
+    result
 }
 
 priv fn validate_manifest(src: str, workspace: bool) fails { blood.Rejected } {

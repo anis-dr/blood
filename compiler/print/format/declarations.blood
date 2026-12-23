@@ -50,7 +50,7 @@ priv fn mark_fields(index: [TokenBlock], mut nodes: Vec<DocToken>, open: u64, fi
     nodes[open].kind = .Record
     for field in fields {
         if !field.attrs.is_empty() {
-            nodes[open].reason = .Attribute
+            nodes[open].reason = .Required
             mark_attrs(index, mut nodes, field.attrs)
         }
         let after = token_at(index, field.span.hi)

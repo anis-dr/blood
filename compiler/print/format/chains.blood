@@ -2,19 +2,15 @@ namespace blood.print
 
 /// Fit only the part of the chain on this line. Skip nested delimiters
 /// and stop looking as soon as the line is already too long.
-priv fn chain_overflows(receiver: bool, ts: [blood.SourceToken], doc: Document, plan: [Placement], start: u64, end: u64, column: u64, explain: bool, src: str, mut trace: LayoutTrace) -> bool {
+priv fn chain_overflows(ts: [blood.SourceToken], doc: Document, plan: [Placement], start: u64, end: u64, column: u64) -> bool {
     let base = doc.sizes[start].flat
     let width = flat_through(ts, doc, plan, end) - base
-    if !explain && fits(column, width) { return false }
+    if fits(column, width) { return false }
     let i = group_end(doc.nodes, start) + 1
     while i < end {
-        if !explain && !fits(column, doc.sizes[i - 1].flat - base) { return true }
+        if !fits(column, doc.sizes[i - 1].flat - base) { return true }
         if doc.nodes[i].breaks_chain { width = doc.sizes[i - 1].flat - base; break }
         i = group_end(doc.nodes, i) + 1
     }
-    let expand = !fits(column, width)
-    if explain {
-        explain_width(mut trace, src, ts[start].span.lo.to_u64(), if receiver { "receiver chain" } else { "expression segment" }, if expand { "wrap" } else { "fits" }, width, column)
-    }
-    expand
+    !fits(column, width)
 }

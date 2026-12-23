@@ -16,6 +16,14 @@ priv fn ending_group(ts: [blood.SourceToken], nodes: [DocToken], end: u64, close
     if end > 0 && ts[end - 1].kind is blood.Tok.Punct { p } && p == close { nodes[end - 1].mate.to_u64() } else { ts.len - 1 }
 }
 
+/// Only a single argument with its own delimiter can share its parent's
+/// opening and closing lines. Postfix propagation belongs to the closer.
+priv fn delimited_value(tree: blood.Surface, id: blood.SurfaceExprId) -> bool {
+    let at = id
+    while tree.exprs[at.index()].kind is .Propagate { operand } { at = operand }
+    tree.exprs[at.index()].kind is .Call | .DotCall | .Construct | .List | .Tuple | .Index | .Closure
+}
+
 priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut nodes: Vec<DocToken>, mut groups: Vec<LayoutGroup>) {
     for e in tree.exprs {
         let lo = token_at(index, e.span.lo)
@@ -26,6 +34,7 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
         match e.kind {
             .Call { args, .. } | .DotCall { args, .. } => {
                 let open = ending_group(ts, nodes, end, .RParen)
+                let count = args.len()
                 // A trailing closure can itself end in a call. Its start
                 // owns the boundary, regardless of its body's last token.
                 if !args.is_empty() {
@@ -33,9 +42,13 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                     let at = token_at(index, last.span.lo)
                     if last.kind is .Closure && at > 0 && !ts[at].newline && ts[at - 1].kind is blood.Tok.Punct { p: .RParen } {
                         open = nodes[at - 1].mate.to_u64()
+                        count -= 1
                     }
                 }
-                if open + 1 < ts.len { nodes[open].kind = .Call }
+                if open + 1 < ts.len {
+                    nodes[open].kind = .Call
+                    nodes[open].wrapper = count == 1 && delimited_value(tree, args[0].value)
+                }
             }
             _ => ()
         }
@@ -64,7 +77,10 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
             .Index | .ByteSlice | .Propagate => {
                 if e.kind is .Index | .ByteSlice {
                     let open = ending_group(ts, nodes, end, .RBracket)
-                    if open < end { nodes[open].kind = .Index }
+                    if open < end {
+                        nodes[open].kind = .Index
+                        if e.kind is .Index { index: sub, .. } { nodes[open].wrapper = delimited_value(tree, sub) }
+                    }
                 }
                 // A postfix suffix stays on the chain's last line.
                 let id = nodes[start].group
@@ -103,21 +119,21 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
             .Block { stmts, tail } => {
                 if ts[start].kind is blood.Tok.Punct { p: .LBrace } {
                     nodes[start].kind = .Block
-                    if !stmts.is_empty() { nodes[start].reason = .Body }
+                    if !stmts.is_empty() { nodes[start].reason = .Required }
                     if tail is .Some(value) && tree.exprs[value.index()].kind is .Return | .Break | .Recur | .Fail | .Let | .LetPat {
-                        nodes[start].reason = .Body
+                        nodes[start].reason = .Required
                     }
                 }
                 for stmt in stmts {
                     let child = tree.exprs[stmt.index()]
-                    if child.kind is .If { nodes[token_at(index, child.span.lo)].reason = .Choice }
+                    if child.kind is .If { nodes[token_at(index, child.span.lo)].reason = .Required }
                 }
             }
             .If { then_branch, else_branch: .Some(other), .. } => {
                 let then_at = token_at(index, tree.exprs[then_branch.index()].span.lo)
                 let last = token_at(index, tree.exprs[other.index()].span.lo)
                 nodes[then_at].kind = .Choice
-                if ts[last].kind is blood.Tok.Keyword { k: .If } { nodes[then_at].reason = .Ladder }
+                if ts[last].kind is blood.Tok.Keyword { k: .If } { nodes[then_at].reason = .Required }
                 if ts[last].kind is blood.Tok.Punct { p: .LBrace } { nodes[last].kind = .Choice }
                 nest_group(mut groups, mut nodes, start, end, .Conditional)
             }
@@ -128,7 +144,7 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let open = ending_group(ts, nodes, end, .RBrace)
                 if open + 1 == ts.len { continue }
                 nodes[open].kind = .Record
-                if update is .Some { nodes[open].reason = .Update }
+                if update is .Some { nodes[open].reason = .Required }
                 for field in fields {
                     let after = token_at(index, tree.exprs[field.value.index()].span.hi)
                     if after > 0 { nodes[after - 1].field_end = true }

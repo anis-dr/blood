@@ -3,43 +3,40 @@ namespace blood.print
 @derive(Copy)
 priv enum GroupLayout { Empty, Inline, Wrapper, Packed, Expanded }
 
-/// Capture the flat alternative before changing any punctuation or breaks.
-/// The explanation and compact wrapper both use this same measurement.
-@derive(Copy)
-priv struct GroupDecision {
-    priv layout: GroupLayout
-    priv reason: BreakReason
-    priv width: u64 = 0
-}
-
-priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, open: u64, column: u64, level: u64) -> GroupDecision {
+/// Measure the flat alternative before changing punctuation or breaks.
+priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, open: u64, column: u64, level: u64) -> GroupLayout {
     let reason = plan[open].reason
     let close = doc.nodes[open].mate.to_u64()
-    if close == open + 1 { return GroupDecision { layout: .Empty, reason } }
+    if close == open + 1 { return .Empty }
     let trailing = doc.nodes[close - 1].trailing
-    let width = if reason is .Fit { flat_through(ts, doc, plan, close + 1) - doc.sizes[open].flat } else { 0u64 }
-    if reason is .Fit && fits(column, width) {
+    let wrapper = doc.nodes[open].wrapper && reason is .Fit | .Child
+    let through = if reason is .Fit || wrapper { flat_through(ts, doc, plan, close + 1) } else { 0u64 }
+    if reason is .Fit && fits(column, through - doc.sizes[open].flat) {
         if trailing { plan[close - 1].comma = .Omit }
-        return GroupDecision { layout: .Inline, reason, width }
+        return .Inline
     }
     if doc.nodes[open].kind is .List && reason is .Fit && pack_rows(ts, doc, mut plan, open, close, indent_width(level + 1)) {
-        return GroupDecision { layout: .Packed, reason, width }
+        return .Packed
     }
-    // Prefer the inner argument list when the outer call is only a wrapper.
-    let last = if trailing { close - 2 } else { close - 1 }
-    let inner = doc.nodes[last].mate.to_u64()
-    if doc.nodes[open].kind is .Call && reason is .Fit && inner > open && doc.nodes[inner].kind is .Call {
-        let at = open + 1
-        while at < inner && !(ts[at].kind is blood.Tok.Punct { p: .Comma }) { at = group_end(doc.nodes, at) + 1 }
-        // Keeping the wrapper tight puts both closers on the same line.
-        // Reserve the full suffix, including any attached comment, at
-        // the actual closing indentation before committing to that layout.
-        let suffix = doc.sizes[open].flat + width - doc.sizes[last].flat
-        let closing = indent_width(level) + doc.sizes[last].width.to_u64() + suffix
-        if at == inner && inner + 1 < last && fits(0, closing) && fits(column, doc.sizes[inner].flat - doc.sizes[open].flat) {
-            if trailing { plan[close - 1].comma = .Omit }
-            plan[last].suffix = suffix.to_u32()
-            return GroupDecision { layout: .Wrapper, reason, width }
+    // A sole delimited argument can share both lines with its caller.
+    // Keep separators, leading comments and control flow outside this case.
+    if wrapper && !doc.nodes[open + 1].comment {
+        let last = if trailing { close - 2 } else { close - 1 }
+        while last > open && ts[last].kind is blood.Tok.Punct { p: .Question } { last -= 1 }
+        let inner = doc.nodes[last].mate.to_u64()
+        if inner > open && inner + 1 < last && doc.nodes[inner].kind is .Call | .Record | .List | .Tuple | .SingleTuple | .Index | .Closure {
+            let at = open + 1
+            while at < inner && !doc.nodes[at].comment && plan[at].reason is .Fit {
+                at = group_end(doc.nodes, at) + 1
+            }
+            let suffix = through - doc.sizes[last].flat
+            let closing = indent_width(level) + doc.sizes[last].width.to_u64() + suffix
+            if at == inner && !doc.nodes[inner].comment && fits(0, closing)
+                && fits(column, doc.sizes[first_line(ts, doc, inner)].flat - doc.sizes[open].flat) {
+                if trailing { plan[close - 1].comma = .Omit }
+                plan[last].suffix = suffix.to_u32()
+                return .Wrapper
+            }
         }
     }
     if !(doc.nodes[open].kind is .Closure | .Pipes) { plan[open + 1].before = .Line }
@@ -73,7 +70,7 @@ priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Place
         if trailing && !want { plan[close - 1].comma = .Omit }
         if want && !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { plan[close - 1].comma = .Append }
     }
-    GroupDecision { layout: .Expanded, reason, width }
+    .Expanded
 }
 
 /// A row is a run of complete atoms. Validate the entire list before

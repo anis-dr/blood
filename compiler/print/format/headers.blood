@@ -31,7 +31,7 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Plac
     let stop = if clauses.is_empty() { end } else { clauses[0] }
     let signature = if stop == end { through } else { doc.sizes[stop - 1].flat }
     if params < stop && group_end(doc.nodes, params) > params + 1 && !fits(column, signature - doc.sizes[start].flat) {
-        plan[params].reason = .Header
+        plan[params].reason = .Required
     }
     if !clauses.is_empty() && (separate || overflow) {
         for at in clauses { plan[at].before = .Line; plan[at].until = end.to_u32() }
@@ -39,7 +39,7 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Plac
     }
 }
 
-priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, start: u64, end: u64, column: u64, explain: bool, src: str, mut trace: LayoutTrace) {
+priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, start: u64, end: u64, column: u64) {
     if start > 0 && ts[start - 1].kind is blood.Tok.Keyword { k: .Else } { return }
     let reason = plan[start].reason
     let width = flat_through(ts, doc, plan, end) - doc.sizes[start].flat
@@ -50,19 +50,10 @@ priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Plac
         at = group_end(doc.nodes, at) + 1
     }
     let expand = !(reason is .Fit) || !fits(column, width)
-    if explain {
-        let lo = ts[start].span.lo.to_u64()
-        if reason is .Fit {
-            explain_width(mut trace, src, lo, "conditional", if expand { "multiline" } else { "inline" }, width, column)
-        } else {
-            let why = if reason is .Choice { "statement" } else if reason is .Body { "statements in branch" } else { rule_name(reason) }
-            decision(mut trace, src, lo, "conditional multiline ($why)")
-        }
-    }
     if !expand { return }
     let i = start + 1
     while i < end {
-        if doc.nodes[i].kind is .Choice && plan[i].reason is .Fit { plan[i].reason = .Choice }
+        if doc.nodes[i].kind is .Choice && plan[i].reason is .Fit { plan[i].reason = .Required }
         i = group_end(doc.nodes, i) + 1
     }
 }

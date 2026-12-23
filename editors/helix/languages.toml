@@ -1,0 +1,12 @@
+[language-server.blood]
+command = "blood"
+args = ["lsp"]
+
+[[language]]
+name = "blood"
+scope = "source.blood"
+file-types = ["blood"]
+roots = ["workspace.blood", "package.blood", ".git"]
+comment-token = "//"
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["blood"]

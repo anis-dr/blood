@@ -460,7 +460,8 @@ priv fn lsp_backend_handle(
         }
         .Formatting { id, doc, encoding, selection, token } => {
             let path = fmt_buffer_path(blood.lsp.formatting_path(doc.uri))
-            let result = blood.lsp.formatting_edits(doc, encoding, selection, path)
+            let result = if (try blood.lsp.uri_to_path(doc.uri)) is .Ok && !(fmt_buffer_ignored(path) is .Ok(false)) { [] }
+                else { blood.lsp.formatting_edits(doc, encoding, selection, path) }
             .Formatting { id, result, token }
         }
         .DidOpen { doc } => {

@@ -1,0 +1,62 @@
+namespace blood.drive
+
+/// One snapshot per batch. Rules are literal paths relative to their file.
+/// An editor request starts a fresh snapshot so saved changes apply immediately.
+priv struct FormatIgnores {
+    priv loaded: Set<str> = Set.new<str>()
+    priv excluded: Set<str> = Set.new<str>()
+}
+
+priv fn fmt_read_ignores(mut rules: FormatIgnores, dir: str) -> Option<str> needs { std.os.Libc } {
+    if rules.loaded.contains_str(dir) { return .None }
+    let path = std.path.join(dir, ".bloodfmtignore")
+    let disk = blood.drive_core.system_disk()
+    match cli_read_text_bounded(mut disk, path, blood.drive_core.PKG_MANIFEST_MAX_BYTES) {
+        .Missing => ()
+        .Refused => return .Some("cannot read $path")
+        .Text { value } => {
+            for line in value.lines() {
+                let raw = line.trim()
+                if raw.is_empty() || raw.starts_with("#") { continue }
+                let entry = std.text.strip_suffix(raw, "/") ?? raw.clone()
+                if entry.contains("\\") || entry.contains(":") || entry.contains("*") || entry.contains("?") || entry.starts_with("!") {
+                    return .Some("expected a literal relative path in $path")
+                }
+                for part in entry.split("/") {
+                    if part.is_empty() || part == "." || part == ".." { return .Some("invalid relative path in $path") }
+                }
+                let target = std.path.normalize_in(std.path.host_flavor(), std.path.join(dir, entry))
+                let _ = rules.excluded.insert_str_view(target)
+            }
+        }
+    }
+    let _ = rules.loaded.insert_str_view(dir)
+    .None
+}
+
+/// Check parents from the root down, even for explicit files. Never open
+/// another ignore file inside a directory that an ancestor already excluded.
+priv fn fmt_ignored(mut rules: FormatIgnores, path: str) -> Result<bool, str> needs { std.os.Libc } {
+    let flavor = std.path.host_flavor()
+    let dirs: Vec<str> = []
+    let cur = path.clone()
+    while true {
+        let .Ok(parent) = (try std.path.parent_in(flavor, cur)) else { break }
+        dirs.push(parent.clone())
+        cur = move parent
+    }
+    while !dirs.is_empty() {
+        let dir = dirs.pop() ?? break
+        if rules.excluded.contains_str(dir) { return .Ok(true) }
+        if fmt_read_ignores(mut rules, dir) is .Some(why) { return .Err(why.clone()) }
+    }
+    .Ok(rules.excluded.contains_str(path))
+}
+
+priv fn fmt_buffer_ignored(path: Option<str>) -> Result<bool, str> needs { std.os.Libc } {
+    let .Some(file) = path else { return .Ok(false) }
+    let flavor = std.path.host_flavor()
+    let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? return .Err("cannot determine working directory") }
+    let rules = FormatIgnores {}
+    fmt_ignored(mut rules, std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, file)))
+}

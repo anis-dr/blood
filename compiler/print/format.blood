@@ -5,7 +5,7 @@ namespace blood.print
 pub const FORMAT_MAX_BYTES: u64 = 16_777_216
 
 @derive(Copy)
-pub enum FormatOutput { Source, Explain }
+pub enum SourceKind { File, Manifest, Fragment }
 
 /// Counts from the actual fixed-point loop, private to the printer.
 @derive(Copy)
@@ -15,20 +15,23 @@ priv struct LayoutWork {
     priv evaluations: u64 = 0
 }
 
-/// Keep the verified text available for manifest validation in both modes.
-pub struct Formatted {
-    pub text: str
-    pub explanation: str
+priv struct Formatted {
+    priv text: str
     priv work: LayoutWork
 }
 
-/// Parse source or a manifest expression, then verify syntax and byte stability.
-pub fn format_document(src: str, data: bool, output: FormatOutput) -> Formatted fails { blood.Rejected } {
-    format_bounded(src, FORMAT_MAX_BYTES, data, output)?
+/// Parse a file, a manifest or a statement sequence, then verify syntax and byte stability.
+pub fn format_document(src: str, kind: SourceKind) -> str fails { blood.Rejected } {
+    let result = format_bounded(src, FORMAT_MAX_BYTES, kind)?
+    move result.text
 }
 
-priv fn parse_source(src: str, data: bool) -> (blood.Surface, Vec<blood.SourceToken>) fails { blood.Rejected } {
-    let (tree, tokens) = if data { blood.parse_data_with_tokens(src)? } else { blood.parse_with_tokens(src)? }
+priv fn parse_source(src: str, kind: SourceKind) -> (blood.Surface, Vec<blood.SourceToken>) fails { blood.Rejected } {
+    let (tree, tokens) = match kind {
+        .File => blood.parse_with_tokens(src)?
+        .Manifest => blood.parse_data_with_tokens(src)?
+        .Fragment => blood.parse_fragment_with_tokens(src)?
+    }
     // Split only where the parser consumed an angle inside >= or >>.
     // Keep both bytes adjacent in flat nested types, but let each owner
     // place its own comma and closing angle when the outer group breaks.
@@ -53,7 +56,6 @@ priv struct SourceLayout {
     priv text: str
     priv limit: u64
     priv work: LayoutWork
-    priv trace: LayoutTrace = LayoutTrace {}
     priv commas: Vec<CommaEdit> = []
 }
 
@@ -65,39 +67,29 @@ priv fn push_source(mut out: SourceLayout, depth: u64, text: str) fails { blood.
     out.text.push(text)
 }
 
-priv fn format_bounded(src: str, limit: u64, data: bool, output: FormatOutput) -> Formatted fails { blood.Rejected } {
+priv fn format_bounded(src: str, limit: u64, kind: SourceKind) -> Formatted fails { blood.Rejected } {
     if src.len() > limit { fail blood.parse_gap(0, "source exceeds format byte limit") }
-    let (tree, ts) = parse_source(src, data)?
-    format_parsed(src, limit, data, move tree, move ts, .None, output)?
+    let (tree, ts) = parse_source(src, kind)?
+    format_parsed(src, limit, kind, move tree, move ts, .None)?
 }
 
-priv fn format_parsed(src: str, limit: u64, data: bool, move tree: blood.Surface, move ts: Vec<blood.SourceToken>, selection: Option<ItemSelection>, output: FormatOutput) -> Formatted fails { blood.Rejected } {
+priv fn format_parsed(src: str, limit: u64, kind: SourceKind, move tree: blood.Surface, move ts: Vec<blood.SourceToken>, selection: Option<ItemSelection>) -> Formatted fails { blood.Rejected } {
     let work = LayoutWork {}
-    let explanation = ""
     let current = src.clone()
     let eol = if src.contains("\r\n") { "\r\n" } else if src.contains("\r") && !src.contains("\n") { "\r" } else { "\n" }
     // An inserted separator can push an enclosing expression over the
     // margin. Only publish a fixed point, with a bounded amount of work.
-    for pass in 0..5 {
-        // Pass one checks the initial rendering. If it changes again,
-        // include the stable pass so the report explains the published text.
-        let explain = output is .Explain && pass != 1
+    for _ in 0..5 {
         let index = token_index(ts)
         let out = match selection {
             .Some(items) => render_items(current, tree, ts, items, limit, eol)?
-            .None => render_source(current, ts, tree, index, limit, eol, explain)?
-        }
-        if explain && (pass == 0 || out.text == current) {
-            if pass == 0 { explanation.push("First layout pass (original line numbers)\n") }
-            else { explanation.push("Final layout (formatted line numbers)\n") }
-            if out.trace.text.is_empty() { explanation.push("No layout decisions to explain.\n") }
-            else { explanation.push(out.trace.text) }
+            .None => render_source(current, ts, tree, index, limit, eol)?
         }
         work.passes += 1
         work.visits += out.work.visits
         work.evaluations += out.work.evaluations
-        if out.text == current { return Formatted { text: move out.text, explanation, work } }
-        let (after, next) = parse_source(out.text, data)?
+        if out.text == current { return Formatted { text: move out.text, work } }
+        let (after, next) = parse_source(out.text, kind)?
         if !same_syntax(current, ts, index, tree, out.text, next, out.commas, after) {
             fail blood.parse_gap(0, "formatting would change syntax")
         }
@@ -108,8 +100,8 @@ priv fn format_parsed(src: str, limit: u64, data: bool, move tree: blood.Surface
     fail blood.parse_gap(0, "source layout did not stabilize")
 }
 
-priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64, eol: str, explain: bool) -> SourceLayout fails { blood.Rejected } {
+priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
     let doc = document(src, index, ts, tree)
-    let layout = resolve_layout(src, ts, doc, explain)?
+    let layout = resolve_layout(src, ts, doc)?
     emit_layout(src, ts, doc, move layout, limit, eol)?
 }
