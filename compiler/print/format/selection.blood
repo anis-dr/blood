@@ -36,7 +36,8 @@ pub fn format_items(src: str, lo: u64, hi: u64) -> Option<(blood.TextSpan, str)>
     if trailing { end = next }
     let suffix = src.len() - end
     let items = ItemSelection { first, last, start, suffix, leading, trailing }
-    let text = format_parsed(src, FORMAT_MAX_BYTES, false, move tree, move ts, .Some(items))?
+    let result = format_parsed(src, FORMAT_MAX_BYTES, false, move tree, move ts, .Some(items), .Source)?
+    let text = move result.text
     if text == src { return .None }
     .Some((blood.TextSpan { lo: start.to_u32(), hi: end.to_u32() }, text[start..text.len() - suffix].clone()))
 }
@@ -49,7 +50,7 @@ priv fn render_items(src: str, tree: blood.Surface, index: [TokenBlock], items: 
     let hi = tree.items[items.last].span.hi
     let body = src[lo.to_u64()..hi.to_u64()]
     let (part, tokens) = parse_source(body, false)?
-    let out = render_source(body, tokens, part, token_index(tokens), limit, eol)?
+    let out = render_source(body, tokens, part, token_index(tokens), limit, eol, false)?
     let base = token_at(index, lo).to_u32()
     for comma in mut out.commas { comma.at += base }
     let end = if items.trailing { out.text.len() } else { out.text.len() - eol.len() }

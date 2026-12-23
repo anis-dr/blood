@@ -7,16 +7,16 @@ test "eval-dx: fmt checks without writing, commits once and refuses invalid sour
         let path = std.path.join(tmp.path(), "test.blood")
         let src = "fn f(a:u64){call(a,2)}"
         std.sys.write_text(path, src)?
-        assert exec_fmt([path.clone()], .DryRun, false).1 == 1
+        assert fmt_paths([path.clone()], .Check).1 == 1
         assert std.sys.Fs.read_text(path)? == src
-        assert exec_fmt([path.clone()], .Commit, false).1 == 0
+        assert fmt_paths([path.clone()], .Write).1 == 0
         assert std.sys.Fs.read_text(path)? == "fn f(a: u64) {\n  call(a, 2)\n}\n"
-        assert exec_fmt([path.clone()], .DryRun, false).1 == 0
-        assert exec_fmt([path.clone()], .Commit, false) == ("", 0u8)
+        assert fmt_paths([path.clone()], .Check).1 == 0
+        assert fmt_paths([path.clone()], .Write) == ("", 0u8)
         let invalid = "fn f() {\nx"
         std.sys.write_text(path, invalid)?
-        assert exec_fmt([path.clone()], .DryRun, false).1 == 2
-        assert exec_fmt([path.clone()], .Commit, false).1 == 2
+        assert fmt_paths([path.clone()], .Check).1 == 2
+        assert fmt_paths([path.clone()], .Write).1 == 2
         assert std.sys.Fs.read_text(path)? == invalid
     }
 }
@@ -33,23 +33,23 @@ test "fmt walks paths once including build sources and validates manifests witho
         std.sys.write_text(file, "fn f(){1}")?
         std.sys.write_text("$root/package.blood", "Package{name:\"demo\"}")?
         std.sys.write_text("$root/workspace.blood", "Workspace{members:[\"demo\"]}")?
-        let (report, status) = exec_fmt([root.clone(), file.clone()], .DryRun, false)
+        let (report, status) = fmt_paths([root.clone(), file.clone()], .Check)
         assert status == 1 && report.split("would format").len() == 4
         let pending: Vec<str> = []
         let seen = Set.new<str>()
-        assert fmt_path("$root/target", file, true, mut pending, mut seen, .DryRun, true).1 == 2
-        let (patch, code) = fmt_text("build/a file.blood", "fn f(){1}", .DryRun, true)
+        assert fmt_path("$root/target", file, true, mut pending, mut seen, .Diff).1 == 2
+        let (patch, code) = fmt_text(.Some("build/a file.blood"), "fn f(){1}", .Diff)
         assert code == 1 && patch.contains("@@") && patch.contains("+  1")
         assert std.sys.Fs.read_text(file)? == "fn f(){1}"
-        assert exec_fmt([root.clone()], .Commit, false).1 == 0
-        assert exec_fmt([root.clone()], .DryRun, false).1 == 0
+        assert fmt_paths([root.clone()], .Write).1 == 0
+        assert fmt_paths([root.clone()], .Check).1 == 0
         assert std.sys.Fs.read_text("$root/target/skip.blood")? == "bad"
         let invalid = "Package { unknown: 42 }"
         std.sys.write_text("$root/package.blood", invalid)?
-        assert exec_fmt([root.clone()], .Commit, false).1 == 2
+        assert fmt_paths([root.clone()], .Write).1 == 2
         assert std.sys.Fs.read_text("$root/package.blood")? == invalid
-        assert fmt_text("-", invalid, .Commit, false).1 == 2
-        assert fmt_text("-", "Workspace{members:[]}", .Commit, false) == ("Workspace { members: [] }\n", 0u8)
+        assert fmt_text(.None, invalid, .Write).1 == 2
+        assert fmt_text(.None, "Workspace{members:[]}", .Write) == ("Workspace { members: [] }\n", 0u8)
     }
 }
 
@@ -62,28 +62,28 @@ test "fmt validates raw path components before normalizing in every mode" {
         std.sys.write_text(file, "fn f(){1}")?
         std.os.mkdir_all("$root/sub")?
         for bad in ["$root/missing/..", "$file/..", "$file/", "$file/.", "$file/../a.blood", "$root/missing/../a.blood"] {
-            assert exec_fmt([bad.clone()], .DryRun, false).1 == 2
-            assert exec_fmt([bad.clone()], .DryRun, true).1 == 2
-            assert exec_fmt([bad.clone()], .Commit, false).1 == 2
+            assert fmt_paths([bad.clone()], .Check).1 == 2
+            assert fmt_paths([bad.clone()], .Diff).1 == 2
+            assert fmt_paths([bad.clone()], .Write).1 == 2
             assert std.sys.Fs.read_text(file)? == "fn f(){1}"
         }
-        assert exec_fmt(["$root/sub/.."], .DryRun, false).1 == 1
+        assert fmt_paths(["$root/sub/.."], .Check).1 == 1
     }
 }
 
 test "fmt emits portable patch labels or refuses ambiguous paths" {
     provide { std.sys.Host, std.os.Libc } {
-        let (text, code) = fmt_text("a b.blood", "fn f(){1}", .DryRun, true)
+        let (text, code) = fmt_text(.Some("a b.blood"), "fn f(){1}", .Diff)
         assert code == 1 && text.starts_with("--- a/a b.blood\t\n+++ b/a b.blood\t\n")
         for bad in ["a\tb.blood", "a\n--- a/f", "a\rb.blood", "a\x7fb.blood"] {
-            let (message, status) = exec_fmt([bad.clone()], .DryRun, true)
+            let (message, status) = fmt_paths([bad.clone()], .Diff)
             assert status == 2 && message.contains("control characters") && !message.contains("---")
         }
         if !(std.path.host_flavor() is .Windows) {
             let bad = "a\\b.blood"
-            assert exec_fmt([bad.clone()], .DryRun, false).0.contains("backslash")
-            assert exec_fmt([bad.clone()], .DryRun, true).0.contains("backslash")
-            assert exec_fmt([bad.clone()], .Commit, false).0.contains("backslash")
+            assert fmt_paths([bad.clone()], .Check).0.contains("backslash")
+            assert fmt_paths([bad.clone()], .Diff).0.contains("backslash")
+            assert fmt_paths([bad.clone()], .Write).0.contains("backslash")
         }
     }
 }
@@ -93,12 +93,12 @@ test "fmt stdin skips script and doc lines for dispatch but validates the comple
     let header = "${bom}#!/usr/bin/env blood\r\n// generated\r\n/// docs\r\n"
     for sample in ["Package{name:\"demo\"}", "Workspace{members:[]}", "fn f(){Flag.Empty<u8>\nis .Empty}", "fn f(){both(count\n < limit,size > (limit+1))}"] {
         let src = "$header$sample"
-        let (out, code) = fmt_text("-", src, .Commit, false)
+        let (out, code) = fmt_text(.None, src, .Write)
         assert code == 0 && out.starts_with(header)
-        assert fmt_text("-", out, .DryRun, false).1 == 0
+        assert fmt_text(.None, out, .Check).1 == 0
     }
     for sample in ["Package{unknown:42}", "Workspace{members:42}", "fn f(){", ""] {
-        assert fmt_text("-", "$header$sample", .Commit, false).1 == 2
+        assert fmt_text(.None, "$header$sample", .Write).1 == 2
     }
 }
 
@@ -116,15 +116,38 @@ test "fmt uses stored macOS names for manifests, directory aliases and hard link
         defer std.os.DirFd.close_quiet(move parent)
         parent.link_at_bytes(b"a.blood", parent, b"hard.blood", 0)?
         std.sys.Fs.symlink("a.blood", "$dir/link.blood")?
-        assert exec_fmt(["$dir/link.blood"], .Commit, false).1 == 2
+        assert fmt_paths(["$dir/link.blood"], .Write).1 == 2
         if (try std.sys.Fs.lstat("$dir/A.blood")).is_err() {
             std.sys.write_text("$dir/A.blood", "fn g(){2}")?
-            let (report, code) = exec_fmt(["$dir/A.blood", "$dir/a.blood"], .DryRun, false)
+            let (report, code) = fmt_paths(["$dir/A.blood", "$dir/a.blood"], .Check)
             assert code == 1 && report.split("would format").len() == 3
         } else {
-            let (report, code) = exec_fmt(["$root/samples/A.blood", "$dir/HARD.blood", "$dir/PACKAGE.blood", "$root/SAMPLES"], .DryRun, false)
+            let (report, code) = fmt_paths(["$root/samples/A.blood", "$dir/HARD.blood", "$dir/PACKAGE.blood", "$root/SAMPLES"], .Check)
             assert code == 1 && report.split("would format").len() == 4
             for file in ["a.blood", "hard.blood", "package.blood"] { assert report.contains("/Samples/$file\n") }
         }
+    }
+}
+
+test "fmt explains one file without writing and distinguishes a dash file from stdin" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let path = "$root/-"
+        let src = "fn f(){put(Point{x:1,y:2,z:3})}"
+        std.sys.write_text(path, src)?
+        assert exec_fmt(.Config) == (blood.print.format_config(), 0u8)
+        let (report, code) = exec_fmt(.Files { paths: [path.clone()], mode: .Explain })
+        assert code == 0 && report.contains("call inline") && report.contains("record inline")
+        assert std.sys.Fs.read_text(path)? == src
+        assert fmt_paths([root.clone()], .Explain).1 == 2
+        let manifest = "Package{name:\"demo\"}"
+        assert fmt_text(.None, manifest, .Explain).1 == 0
+        assert fmt_text(.Some("-"), manifest, .Explain).1 == 2
+        assert fmt_text(.Some("package.blood"), "Package{unknown:42}", .Explain).1 == 2
+        std.sys.write_text(path, "fn f(){")?
+        assert fmt_paths([path.clone()], .Explain).1 == 2
+        assert std.sys.Fs.read_text(path)? == "fn f(){"
     }
 }

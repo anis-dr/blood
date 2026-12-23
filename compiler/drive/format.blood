@@ -1,12 +1,20 @@
 namespace blood.drive
 
-/// A batch reports every refusal. A refusal outranks pending edits.
-priv fn exec_fmt(paths: [str], apply: Apply, patch: bool) -> (str, u8) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
-    if paths.len == 1 && paths[0] == "-" {
-        let raw = std.sys.Stdio.read_all_bytes(blood.print.FORMAT_MAX_BYTES) ?? return ("fmt: cannot read stdin (16 MiB limit)\n", 2)
-        let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return ("fmt: stdin is not UTF-8\n", 2)
-        return fmt_text("-", src, apply, patch)
+priv fn exec_fmt(request: FmtRequest) -> (str, u8) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    match request {
+        .Config => (blood.print.format_config(), 0)
+        .Stdin { mode } => {
+            let raw = std.sys.Stdio.read_all_bytes(blood.print.FORMAT_MAX_BYTES) ?? return ("fmt: cannot read stdin (16 MiB limit)\n", 2)
+            let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return ("fmt: stdin is not UTF-8\n", 2)
+            fmt_text(.None, src, mode)
+        }
+        .Files { paths, mode } => fmt_paths(paths, mode)
     }
+}
+
+/// A batch reports every refusal. A refusal outranks pending edits.
+priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let patch = mode is .Diff
     // The driver parses lossy argv. Never select a different file whose
     // name happens to contain the Unicode replacement character.
     for arg in std.os.args_bytes() {
@@ -29,7 +37,7 @@ priv fn exec_fmt(paths: [str], apply: Apply, patch: bool) -> (str, u8) needs { s
     while i < pending.len() {
         let path = pending[i].clone()
         i += 1
-        let (message, status) = fmt_path(cwd, path, i <= paths.len, mut pending, mut seen, apply, patch)
+        let (message, status) = fmt_path(cwd, path, i <= paths.len, mut pending, mut seen, mode)
         // Never mix patches and diagnostics in a failed batch.
         if patch && status == 2 && code != 2 { output = "" }
         if !patch || code != 2 || status == 2 { output.push(message) }
@@ -51,7 +59,8 @@ priv fn fmt_stored_path(path: str, stat: std.sys.Stat) -> Option<str> needs { st
     std.sys.Fs.darwin_path(fd)
 }
 
-priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, apply: Apply, patch: bool) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
+priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
+    let patch = mode is .Diff
     let flavor = std.path.host_flavor()
     // Validate every directory component before lexical normalization can
     // erase it. In particular file/.., missing/.. and file/ are not paths
@@ -91,6 +100,7 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     let path = if outside { clean.clone() } else { rel }
     if !seen.insert_str_view(clean) { return ("", 0) }
     if stat.kind is .Dir {
+        if mode is .Explain { return ("fmt: --explain requires one file or stdin\n", 2) }
         let entries = std.sys.Fs.list(clean) ?? return ("fmt: cannot list $path\n", 2)
         let children: Vec<str> = []
         for entry in entries {
@@ -110,8 +120,8 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     let file = CheckoutFile { path: clean.clone(), limit: blood.print.FORMAT_MAX_BYTES }
     let .Some(bytes) = file.read() else { return ("fmt: cannot read regular file $path\n", 2) }
     let src = bytes_to_utf8(bytes) ?? return ("fmt: $path is not UTF-8\n", 2)
-    let (out, status) = fmt_text(path, src, apply, patch)
-    if status != 0 || apply is .DryRun { return (out, status) }
+    let (out, status) = fmt_text(.Some(path.clone()), src, mode)
+    if status != 0 || !(mode is .Write) { return (out, status) }
     if src == out { return ("", 0) }
     if std.os.target() is .Windows | .Wasm {
         if file.read() != .Some(bytes) || !k2_replace_regular_file(clean, out) { return ("fmt: cannot replace $path\n", 2) }
@@ -139,8 +149,10 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     ("formatted $path\n", 0)
 }
 
-priv fn fmt_text(path: str, src: str, apply: Apply, patch: bool) -> (str, u8) {
-    let out = try { blood.drive_core.format_file(path, src)? } catch {
+priv fn fmt_text(input: Option<str>, src: str, mode: FmtMode) -> (str, u8) {
+    let path = input ?? "-"
+    let output = if mode is .Explain { blood.print.FormatOutput.Explain } else { blood.print.FormatOutput.Source }
+    let out = try { blood.drive_core.format_input(input, src, output)? } catch {
         blood.Rejected { diags } => {
             if diags.len() > 0 {
                 let d = diags[0]
@@ -151,9 +163,9 @@ priv fn fmt_text(path: str, src: str, apply: Apply, patch: bool) -> (str, u8) {
             return ("fmt: cannot parse $path\n", 2)
         }
     }
-    if apply is .Commit { return (out, 0) }
+    if mode is .Write | .Explain { return (out, 0) }
     if src == out { return ("", 0) }
-    if patch {
+    if mode is .Diff {
         let label = if std.path.host_flavor() is .Windows { path.replace("\\", "/") } else { path.clone() }
         let bytes = diff.format_unified(src, out, "a/$label", "b/$label", 3)
         let text = bytes_to_utf8(std.bytes.Bytes.into_vec(move bytes)) ?? return ("fmt: cannot render diff for $path\n", 2)

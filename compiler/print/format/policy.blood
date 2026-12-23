@@ -1,0 +1,74 @@
+namespace blood.print
+
+/// One source style for the command, editor and project templates.
+/// The indentation string is all spaces, so its byte length is its width.
+priv struct FormatPolicy {
+    priv indent: str
+    priv columns: u64
+    priv blank_lines: u64
+    priv leading: [blood.Punct; 4]
+}
+
+priv const STYLE: FormatPolicy = FormatPolicy { indent: "  ", columns: 80, blank_lines: 1, leading: [.And, .Or, .Pipe, .Coalesce] }
+
+/// Mandatory breaks take priority over fitting a group at its actual column.
+@derive(Copy)
+priv enum BreakReason {
+    Fit, Body, Concurrent, Update, Attribute, Comment, Separator, Grammar, Literal, Child, Required, Header, Choice
+}
+
+priv fn group_rule(kind: LayoutKind, trailing: bool) -> BreakReason {
+    match kind {
+        .Block | .Arms => .Body
+        .Concurrent if trailing => .Concurrent
+        _ => .Fit
+    }
+}
+
+priv fn rule_name(rule: BreakReason) -> str {
+    match rule {
+        .Fit => "inline when it fits"
+        .Body => "multiline when nonempty"
+        .Concurrent => "multiline with a trailing comma"
+        .Update => "record update"
+        .Attribute => "field attribute"
+        .Comment => "line comment"
+        .Separator => "newline separates elements"
+        .Grammar => "grammar requires the line break"
+        .Literal => "multiline literal"
+        .Child => "nested group requires a break"
+        .Required => "required line break"
+        .Header => "declaration exceeds the margin"
+        .Choice => "multiline conditional"
+    }
+}
+
+priv fn comma_list(kind: LayoutKind) -> bool {
+    kind is .Signature | .Row | .Concurrent | .List | .Tuple | .Angles | .Call
+}
+
+priv fn optional_comma(kind: LayoutKind) -> bool {
+    comma_list(kind) || kind is .Record | .Pipes
+}
+
+priv fn operator_leads(kind: blood.Tok) -> bool {
+    if kind is blood.Tok.Punct { p } {
+        for op in STYLE.leading { if op == p { return true } }
+    }
+    false
+}
+
+/// Describe the built-in rules. There are no per-project overrides.
+pub fn format_config() -> str {
+    let out = "indent = ${STYLE.indent.len()} spaces\ncolumns = ${STYLE.columns} (soft)\nblank_lines = ${STYLE.blank_lines} (maximum)\n"
+    for pair in [("records", LayoutKind.Record), ("calls", LayoutKind.Call), ("lists", LayoutKind.List),
+        ("signatures", LayoutKind.Signature), ("tuples", LayoutKind.Tuple), ("generics", LayoutKind.Angles),
+        ("blocks", LayoutKind.Block), ("concurrent_arms", LayoutKind.Concurrent)] {
+        out.push("${pair.0} = ${rule_name(group_rule(pair.1, true))}\n")
+    }
+    out.push("optional_commas = omit trailing commas inline, keep newline separators in calls\n")
+    out.push("operators = break before")
+    for op in STYLE.leading { out.push(" ${punct_text(op)}") }
+    out.push(", otherwise after, subject to grammar and comments\n")
+    out
+}

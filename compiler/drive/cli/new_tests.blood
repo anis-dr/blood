@@ -144,7 +144,7 @@ test "blood new: clean scaffold in TempDir writes UTF-8 LF files, valid manifest
         // the `needs {}` graph `main.blood` declares.
         assert mf.caps is Option.None && mf.test_caps is Option.None
         assert !pkg_txt.contains("caps")
-        assert pkg_txt == "Package {\n  name: \"hello\",\n  version: \"0.1.0\",\n  entry: \"hello.main\",\n}\n"
+        assert pkg_txt == "Package { name: \"hello\", version: \"0.1.0\", entry: \"hello.main\" }\n"
 
         let parsed = blood.parse(main_txt)?
         assert parsed.ns == "hello"

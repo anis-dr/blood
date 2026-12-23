@@ -1,5 +1,10 @@
 namespace blood.print
 
+priv fn format_source(src: str) -> str fails { blood.Rejected } {
+    let result = format_document(src, false, .Source)?
+    move result.text
+}
+
 priv fn assert_format(src: str, want: str) fails { blood.Rejected } {
     let got = format_source(src)?
     let expected = if want.is_empty() || want.ends_with("\n") { want.clone() } else { "${want}\n" }
@@ -66,9 +71,9 @@ test "format indents parsed continuations without treating variants as receivers
 test "format bounds input and expansion for tokens and comment-only gaps" {
     for src in ["fn f() {\nx\n}", "fn f() {\n// note\n// another\n}"] {
         let out = format_source(src)?
-        assert (try format_bounded(src, src.len() - 1, false)).is_err()
-        assert (try format_bounded(src, src.len(), false)).is_err()
-        assert format_bounded(src, out.len(), false)? == out
+        assert (try format_bounded(src, src.len() - 1, false, .Source)).is_err()
+        assert (try format_bounded(src, src.len(), false, .Source)).is_err()
+        assert format_bounded(src, out.len(), false, .Source)?.text == out
     }
 }
 
@@ -359,7 +364,7 @@ test "format fits inserted and omitted punctuation on the first render" {
         "fn f(){outer(inner($name$name,b),)}"
     ] {
         let (tree, ts) = parse_source(src, false)?
-        let out = render_source(src, ts, tree, token_index(ts), FORMAT_MAX_BYTES, "\n")?
+        let out = render_source(src, ts, tree, token_index(ts), FORMAT_MAX_BYTES, "\n", false)?
         assert out.text == format_source(src)?
         assert format_source(out.text)? == out.text
     }
@@ -552,4 +557,58 @@ test "format reserves a logical operator and its trailing comment at column 80" 
         assert_format("fn f(){${a}a == $b $op // keep\n flag}",
             "fn f() {\n  ${a}a ==\n    $b $op // keep\n    flag\n}")?
     }
+}
+
+test "format fits record literals, declarations and variants at their actual column" {
+    assert_format("fn f(){Point{x:1,y:2,z:3,}}", "fn f() {\n  Point { x: 1, y: 2, z: 3 }\n}")?
+    assert_format("struct Point{x:u8,y:u8,z:u8}", "struct Point { x: u8, y: u8, z: u8 }")?
+    assert_format("enum E{Point{x:u8,y:u8,z:u8}}", "enum E {\n  Point { x: u8, y: u8, z: u8 },\n}")?
+    assert_format("struct S{@cli.Flag a:u8,b:u8}", "struct S {\n  @cli.Flag\n  a: u8,\n  b: u8,\n}")?
+    for comma in ["", ","] {
+        for suffix in ["", ".z", ".method()", " // note"] {
+            let head = "  Point { x: 1, y: 2, z: "
+            let fit = std.text.repeat("v", 80 - head.len() - 2 - suffix.len())
+            let src = "fn f(){Point{x:1,y:2,z:$fit$comma}$suffix\n}"
+            assert_format(src, "fn f() {\n$head$fit }$suffix\n}")?
+            let over = "fn f(){Point{x:1,y:2,z:${fit}v$comma}$suffix\n}"
+            assert_format(over, "fn f() {\n  Point {\n    x: 1,\n    y: 2,\n    z: ${fit}v,\n  }$suffix\n}")?
+        }
+    }
+}
+
+test "format explains original lines, grammar and nested breaks without changing decisions" {
+    let config = format_config()
+    assert config.contains("indent = 2 spaces") && config.contains("columns = 80 (soft)") && config.contains("blank_lines = 1")
+    assert config.contains("records = inline when it fits") && config.contains("operators = break before && || | ??")
+    let src = "fn f(){\r\nwrap(Point{x:1,// note\r\ny:2,z:3})\r\napply(a\r\n-1)\r\n[b]\r\na+b\r\n}"
+    let result = format_document(src, false, .Explain)?
+    assert result.text == format_source(src)?
+    let report = result.explanation
+    assert report.contains("line 2: call multiline (nested group requires a break)")
+    assert report.contains("line 2: record multiline (line comment)")
+    assert report.contains("line 2: comment stays inline")
+    assert report.contains("line 5: keep newline") && report.contains("line 6: keep newline")
+    assert report.contains("line 7: expression segment fits")
+    assert format_document(src, false, .Source)?.explanation.is_empty()
+    assert (try format_document("fn f(){", false, .Explain)).is_err()
+}
+
+test "format explains fitting and overflowing records including the field access" {
+    let name = std.text.repeat("x", 51)
+    let fit = format_document("fn f(){Point{x:1,y:2,z:$name}.z}", false, .Explain)?
+    assert fit.explanation.contains("record inline (needs 71 columns, 71 available after column 9)")
+    let over = format_document("fn f(){Point{x:1,y:2,z:${name}x}.z}", false, .Explain)?
+    assert over.explanation.contains("record multiline (needs 72 columns, 71 available after column 9)")
+    assert over.text.contains("Point {\n")
+}
+
+test "format explains the stable record after replacing field separators with commas" {
+    let result = format_document("pub fn f(){Point{x:1\ny:2\nz:3}}", false, .Explain)?
+    assert result.text == "pub fn f() {\n  Point { x: 1, y: 2, z: 3 }\n}\n"
+    assert result.explanation.contains("line 1: record multiline (newline separates elements)")
+    assert result.explanation.contains("Final layout (formatted line numbers)\nline 1: block multiline")
+    assert result.explanation.contains("line 2: record inline (needs 19 columns, 71 available after column 9)")
+    let expr = format_document("fn f(){both(a+b\n < limit,size > (limit + 1))}", false, .Explain)?
+    assert expr.explanation.contains("line 2: keep newline (grammar requires the line break)")
+    assert !expr.explanation.contains("Final layout")
 }

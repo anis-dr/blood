@@ -22,7 +22,7 @@ test "lsp formatting uses unsaved text and the original UTF-16 or UTF-8 range" {
         let _ = lsp_fold_step(mut s, lsp_fold_change_full(uri, 2, src))
         let edits = request_edits(mut s)?
         assert edits.len() == 1
-        assert edits[0].new_text == blood.print.format_source(src)?
+        assert edits[0].new_text == blood.drive_core.format_file("a.blood", src)?
         assert edits[0].new_text == "fn f() {\r\n  call(1, 2)\r\n} // 🩸\r\n"
         assert edits[0].range.start == Position { line: 0, character: 0 }
         assert edits[0].range.end == Position { line: 2, character: if enc == "utf-16" { 8 } else { 10 } }
@@ -88,7 +88,7 @@ test "range formatting verifies comma edits against the entire unsaved file" {
     assert edits.len() == 1
     let edit = edits[0]
     let after = apply_ranged_change(src, doc.index, edit.range, edit.new_text, enc)?
-    assert after == "${prefix}fn b() {\r\n  run(a, b);\r\n  R {\r\n    a: 1,\r\n    b: 2,\r\n    c: 3,\r\n  }\r\n}$suffix"
+    assert after == "${prefix}fn b() {\r\n  run(a, b);\r\n  R { a: 1, b: 2, c: 3 }\r\n}$suffix"
     for text in [after.clone(), "$src\nfn broken("] {
         let other = OpenDoc { uri: uri.clone(), language_id: "blood", version: 2, text: text.clone(), index: LineIndex.build(text) }
         assert formatting_edits(other, enc, .Some(selection)).is_empty()
@@ -105,12 +105,28 @@ test "whole and range formatting respect parser decisions in unsaved expressions
         "both(a+b\n < $name,size > (limit+1))", "$name // keep\n < limit"
     ] {
         let src = "fn f(){$expr}"
-        let want = blood.print.format_source(src)?
+        let want = blood.drive_core.format_file("a.blood", src)?
         let doc = OpenDoc { uri: "file:///w/a.blood", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
         for range in [Option.Some(selection), Option.None] {
             let edits = formatting_edits(doc, enc, range)
             assert edits.len() == 1
             assert apply_ranged_change(src, doc.index, edits[0].range, edits[0].new_text, enc)? == want
+        }
+    }
+}
+
+test "formatting uses the same record margin for whole documents and ranges" {
+    for n in [51u64, 52u64] {
+        let name = std.text.repeat("x", n)
+        let src = "fn f(){Point{x:1,y:2,z:$name,}.z}"
+        let doc = OpenDoc { uri: "file:///w/a.blood", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
+        let pos = Position { line: 0, character: 10 }
+        let want = blood.drive_core.format_file("a.blood", src)?
+        assert want.contains("Point {\n") == (n == 52)
+        for selection in [Option<Range>.None, Option<Range>.Some(Range { start: pos, end: pos })] {
+            let edits = formatting_edits(doc, .Utf16, selection)
+            assert edits.len() == 1
+            assert apply_ranged_change(src, doc.index, edits[0].range, edits[0].new_text, .Utf16)? == want
         }
     }
 }

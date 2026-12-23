@@ -8,21 +8,26 @@ pub fn is_manifest_name(name: str) -> bool {
 /// CLI paths and editor URIs use the same grammar. Stdin has no file name,
 /// so dispatch on the first non-doc token, which cannot start a declaration.
 pub fn format_file(path: str, src: str) -> str fails { blood.Rejected } {
+    format_input(.Some(path.clone()), src, .Source)?
+}
+
+/// Only unnamed stdin infers the grammar. A file named "-" is ordinary source.
+pub fn format_input(path: Option<str>, src: str, output: blood.print.FormatOutput) -> str fails { blood.Rejected } {
     if src.len() > blood.print.FORMAT_MAX_BYTES { fail blood.parse_gap(0, "source exceeds format byte limit") }
-    let name = std.path.file_name(path) ?? ""
-    if path == "-" {
-        name = match blood.lex_first_word(src) {
+    let name = match path {
+        .Some(file) => std.path.file_name(file) ?? ""
+        .None => match blood.lex_first_word(src) {
             "Package" => "package.blood"
             "Workspace" => "workspace.blood"
             _ => ""
         }
     }
-    if !is_manifest_name(name) { return blood.print.format_source(src)? }
+    let data = is_manifest_name(name)
     let workspace = name == "workspace.blood"
-    validate_manifest(src, workspace)?
-    let out = blood.print.format_data(src)?
-    if out != src { validate_manifest(out, workspace)? }
-    out
+    if data { validate_manifest(src, workspace)? }
+    let result = blood.print.format_document(src, data, output)?
+    if data && result.text != src { validate_manifest(result.text, workspace)? }
+    if output is .Explain { move result.explanation } else { move result.text }
 }
 
 priv fn validate_manifest(src: str, workspace: bool) fails { blood.Rejected } {
