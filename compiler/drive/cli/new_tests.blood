@@ -144,7 +144,7 @@ test "blood new: clean scaffold in TempDir writes UTF-8 LF files, valid manifest
         // the `needs {}` graph `main.blood` declares.
         assert mf.caps is Option.None && mf.test_caps is Option.None
         assert !pkg_txt.contains("caps")
-        assert pkg_txt == "Package {\n    name: \"hello\"\n    version: \"0.1.0\"\n    entry: \"hello.main\"\n}\n"
+        assert pkg_txt == "Package {\n  name: \"hello\",\n  version: \"0.1.0\",\n  entry: \"hello.main\",\n}\n"
 
         let parsed = blood.parse(main_txt)?
         assert parsed.ns == "hello"
@@ -219,7 +219,7 @@ test "blood new: rejects Windows reserved device names, extensions, trailing dot
             new_validate_path("C:\\Users\\dev\\hello-world")?
             true
         } catch {
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         assert win_ok
         let win_bad: bool = try {
@@ -227,7 +227,7 @@ test "blood new: rejects Windows reserved device names, extensions, trailing dot
             false
         } catch {
             NewError.ReservedName { stem: "CON", .. } => true
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         assert win_bad
     }
@@ -421,7 +421,7 @@ test "A22-P2-1: scaffold_package_in fails NotADir when stat returns NotFound but
             false
         } catch {
             NewError.NotADir { path: "dangling_pkg" } => true
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
     }
     assert err_is_not_a_dir
@@ -431,7 +431,7 @@ test "A22-P2-1: scaffold_package_in fails NotADir when stat returns NotFound but
             false
         } catch {
             NewError.NotADir { path: "dangling_ws" } => true
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
     }
     assert ws_err_is_not_a_dir
@@ -442,7 +442,7 @@ test "A22-P2-1: scaffold_package_in fails NotADir when stat returns NotFound but
             false
         } catch {
             NewError.BadPath { path: ".", .. } => true
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
     }
     assert dot_err_is_bad_path
@@ -452,7 +452,7 @@ test "A22-P2-1: scaffold_package_in fails NotADir when stat returns NotFound but
             false
         } catch {
             NewError.BadPackageName { raw: "nope", .. } => true
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
     }
     assert direct_ws_name_rejected
@@ -524,7 +524,7 @@ test "blood new: rejects WinPrefixKind.Verbatim paths and emits Set-Location -Li
             false
         } catch {
             NewError.BadPath { .. } => true
-            NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         assert refused
     }
@@ -532,7 +532,7 @@ test "blood new: rejects WinPrefixKind.Verbatim paths and emits Set-Location -Li
         new_validate_path("D:\\Smoke [v0.0.2] — 日本語\\hello")?
         true
     } catch {
-        NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+        NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
     }
     assert unicode_ok
     assert new_next_steps("-app", "app", std.path.PathFlavor.Windows, ".exe").contains("  Set-Location -LiteralPath '-app'\n")
@@ -569,7 +569,7 @@ test "blood new: --workspace scaffolds valid workspace.blood, skips package/main
         let ga_txt = std.sys.Fs.read_text(ga_path)?
         let ag_txt = std.sys.Fs.read_text(ag_path)?
         assert !new_test_has_cr(ws_txt) && !new_test_has_cr(gi_txt) && !new_test_has_cr(ga_txt) && !new_test_has_cr(ag_txt)
-        assert ws_txt == "Workspace {\n    members: []\n}\n"
+        assert ws_txt == "Workspace { members: [] }\n"
         let ws_mf = blood.drive_core.pkg_workspace_decode(ws_txt)?
         assert ws_mf.members.len() == 0u64 && ws_mf.grants.len() == 0u64
         assert gi_txt == new_gitignore()
@@ -626,7 +626,7 @@ test "blood new: --lib scaffolds entry-free manifest and pure lib.blood, checks 
         let ag_txt = std.sys.Fs.read_text(ag_path)?
         assert !new_test_has_cr(pkg_txt) && !new_test_has_cr(lib_txt) && !new_test_has_cr(gi_txt) && !new_test_has_cr(ga_txt) && !new_test_has_cr(ag_txt)
 
-        assert pkg_txt == "Package {\n    name: \"my_lib\"\n    version: \"0.1.0\"\n}\n"
+        assert pkg_txt == "Package { name: \"my_lib\", version: \"0.1.0\" }\n"
         assert !pkg_txt.contains("entry") && !pkg_txt.contains("caps")
         let mf = blood.drive_core.pkg_decode(pkg_txt)?
         assert mf.name == "my_lib" && mf.version == "0.1.0" && mf.entry == ""
@@ -1159,7 +1159,7 @@ test "b1006: new_validate_pkg_name accepts dotted identifiers and rejects malfor
             false
         } catch {
             NewError.BadPackageName { .. } => true
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         assert is_bad
     }
@@ -1168,7 +1168,7 @@ test "b1006: new_validate_pkg_name accepts dotted identifiers and rejects malfor
         false
     } catch {
         NewError.ReservedName { segment: "con", stem: "CON" } => true
-        NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+        NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
     }
     assert is_reserved
 }
@@ -1194,7 +1194,7 @@ test "b1733: new_write_entries_pinned rolls back earlier created files when a la
             false
         } catch {
             NewError.AlreadyExists { path } => path == third
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         b1733_check(refused, "regular pre-existing third.txt must fail AlreadyExists")?
         b1733_check(!(std.sys.Fs.exists(std.path.join_in(flavor, dir, "first.txt"))?), "first.txt must be rolled back")?
@@ -1219,7 +1219,7 @@ test "b1733: new_write_entries_pinned rolls back earlier created files when a la
             false
         } catch {
             NewError.AlreadyExists { path } => path == third_dangling
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         b1733_check(refused_dangling, "dangling symlink third.txt must fail AlreadyExists")?
         b1733_check(!(std.sys.Fs.exists(std.path.join_in(flavor, dangling_dir, "first.txt"))?), "first.txt must roll back before a dangling symlink")?
@@ -1246,7 +1246,7 @@ test "b1733: new_write_entries_pinned rolls back earlier created files when a la
             false
         } catch {
             NewError.AlreadyExists { path } => path == third_live
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         b1733_check(refused_live, "live symlink third.txt must fail AlreadyExists")?
         b1733_check(!(std.sys.Fs.exists(std.path.join_in(flavor, live_dir, "first.txt"))?), "first.txt must roll back before a live symlink")?
@@ -1358,7 +1358,7 @@ test "b1733: new_open_dir_pinned refuses a symlink target even with a trailing s
             false
         } catch {
             NewError.NotADir { .. } => true
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         b1733_check(refused, "symlink target with trailing slash must fail NotADir")?
         let refused_dot: bool = try {
@@ -1367,7 +1367,7 @@ test "b1733: new_open_dir_pinned refuses a symlink target even with a trailing s
             false
         } catch {
             NewError.NotADir { .. } => true
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         b1733_check(refused_dot, "symlink target with trailing /. must fail NotADir")?
         let refused_empty: bool = try {
@@ -1376,7 +1376,7 @@ test "b1733: new_open_dir_pinned refuses a symlink target even with a trailing s
             false
         } catch {
             NewError.Io { path, .. } => path == ""
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.InvalidTemplate { .. } => false
         }
         b1733_check(refused_empty, "empty path must fail cleanly with Io")?
         let regular_file = std.path.join_in(flavor, dir, "regular_file")
@@ -1387,7 +1387,7 @@ test "b1733: new_open_dir_pinned refuses a symlink target even with a trailing s
             false
         } catch {
             NewError.NotADir { path } => path == regular_file
-            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.Io { .. } => false
+            NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
         }
         b1733_check(refused_file, "regular file must fail NotADir")?
 
@@ -1574,7 +1574,7 @@ test "scaffold_package_in rolls back earlier files when a later exclusive create
                 false
             } catch {
                 NewError.AlreadyExists { path } => path == main_path
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
             }
         }
         assert failed
@@ -1600,7 +1600,7 @@ test "scaffold_package_in rolls back written file and newly created nested dirs 
                 Option<std.sys.IoKind>.None
             } catch {
                 NewError.Io { kind, .. } => Option<std.sys.IoKind>.Some(kind)
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } => Option<std.sys.IoKind>.None
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.InvalidTemplate { .. } => Option<std.sys.IoKind>.None
             }
         }
         assert failed_kind is Option.Some { value: std.sys.IoKind.Denied }
@@ -1664,7 +1664,7 @@ test "scaffold_package_posix rolls back newly created nested dirs when post-crea
                 Option<std.sys.IoKind>.None
             } catch {
                 NewError.Io { kind, .. } => Option<std.sys.IoKind>.Some(kind)
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } => Option<std.sys.IoKind>.None
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.InvalidTemplate { .. } => Option<std.sys.IoKind>.None
             }
         }
         assert failed_kind is Option.Some { value: std.sys.IoKind.Denied }
@@ -1693,7 +1693,7 @@ test "scaffold_package_in removes the partially written file and nested dirs whe
                 Option<std.sys.IoKind>.None
             } catch {
                 NewError.Io { kind, .. } => Option<std.sys.IoKind>.Some(kind)
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } => Option<std.sys.IoKind>.None
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.InvalidTemplate { .. } => Option<std.sys.IoKind>.None
             }
         }
         assert failed_kind is Option.Some { value: std.sys.IoKind.Denied }
@@ -1723,7 +1723,7 @@ test "scaffold_package_in removes the created file and nested dirs when Fs.close
                 Option<std.sys.IoKind>.None
             } catch {
                 NewError.Io { kind, .. } => Option<std.sys.IoKind>.Some(kind)
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } => Option<std.sys.IoKind>.None
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.InvalidTemplate { .. } => Option<std.sys.IoKind>.None
             }
         }
         assert failed_kind is Option.Some { value: std.sys.IoKind.Denied }
@@ -1753,7 +1753,7 @@ test "scaffold_package_in preserves a replacement package.blood when a later fil
                 Option<std.sys.IoKind>.None
             } catch {
                 NewError.Io { kind, .. } => Option<std.sys.IoKind>.Some(kind)
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } => Option<std.sys.IoKind>.None
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.InvalidTemplate { .. } => Option<std.sys.IoKind>.None
             }
         }
         assert failed_kind is Option.Some { value: std.sys.IoKind.Denied }
@@ -2253,7 +2253,7 @@ test "scaffold_package_posix rolls back created dirs when new_open_dir_pinned fa
                 Option<(std.sys.IoKind, str)>.None
             } catch {
                 NewError.Io { kind, path } => Option<(std.sys.IoKind, str)>.Some((kind, path))
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } => Option<(std.sys.IoKind, str)>.None
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } | NewError.InvalidTemplate { .. } => Option<(std.sys.IoKind, str)>.None
             }
         }
         let counts: NewOpenFailProbeState = new_open_fail_snapshot(state)
@@ -2309,7 +2309,7 @@ test "scaffold_package_posix rolls back created dirs when new_check_conflict_at 
                 false
             } catch {
                 NewError.AlreadyExists { path: full } => full == want_conflict
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
             }
         }
         let counts: NewHideProbeCounts = new_hide_counts(state)
@@ -2360,7 +2360,7 @@ test "scaffold_package_posix rolls back created dirs and earlier sibling file wh
                 false
             } catch {
                 NewError.AlreadyExists { path: full } => full == want_conflict
-                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } => false
+                NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.NotADir { .. } | NewError.Io { .. } | NewError.InvalidTemplate { .. } => false
             }
         }
         let counts: NewHideProbeCounts = new_hide_counts(state)
@@ -2385,8 +2385,8 @@ test "blood new: lib.blood and main.blood share the canonical namespace header" 
     let main = new_main_blood("demo")
     assert lib.starts_with("namespace demo\n") && !lib.contains("namespace demo;")
     assert main.starts_with("namespace demo\n") && !main.contains("namespace demo;")
-    assert lib == "namespace demo\n\npub fn greet() -> str {\n    \"hello from demo\\n\"\n}\n\ntest \"greets\" {\n    assert greet() == \"hello from demo\\n\"\n}\n"
-    assert main == "namespace demo\n\npub fn greet() -> str {\n    \"hello from demo\\n\"\n}\n\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    std.sys.Stdio.write_out(greet())?\n}\n\ntest \"greets\" {\n    assert greet() == \"hello from demo\\n\"\n}\n"
+    assert lib == "namespace demo\n\npub fn greet() -> str {\n  \"hello from demo\\n\"\n}\n\ntest \"greets\" {\n  assert greet() == \"hello from demo\\n\"\n}\n"
+    assert main == "namespace demo\n\npub fn greet() -> str {\n  \"hello from demo\\n\"\n}\n\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n  std.sys.Stdio.write_out(greet())?\n}\n\ntest \"greets\" {\n  assert greet() == \"hello from demo\\n\"\n}\n"
 }
 
 test "b2990: blood new binary .gitignore ignores the built binary stem" {

@@ -62,10 +62,9 @@ priv fn push_quoted_label(mut out: std.bytes.Bytes, label: [u8]) {
 /// whitespace and C escapes so readers recover the complete file name.
 priv fn push_patch_title(mut out: std.bytes.Bytes, prefix: str, label: [u8]) {
     out.push_str(prefix)
-    let quote = false
-    for c in label {
-        if c <= ' ' || c == 127 || c == '"' || c == '\\' { quote = true; break }
-    }
+    let quote = for c in label {
+        if c <= ' ' || c == 127 || c == '"' || c == '\\' { break true }
+    } else { false }
     if quote { push_quoted_label(mut out, label) } else { out.push_bytes(label) }
     out.push_byte('\n')
 }

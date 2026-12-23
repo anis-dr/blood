@@ -1,5 +1,10 @@
 namespace blood.drive_core
 
+/// A manifest has one data expression, so any format range owns that root.
+pub fn is_manifest_name(name: str) -> bool {
+    name == "package.blood" || name == "workspace.blood"
+}
+
 /// CLI paths and editor URIs use the same grammar. Stdin has no file name,
 /// so dispatch on the first non-doc token, which cannot start a declaration.
 pub fn format_file(path: str, src: str) -> str fails { blood.Rejected } {
@@ -16,7 +21,7 @@ pub fn format_file(path: str, src: str) -> str fails { blood.Rejected } {
             break
         }
     }
-    if name != "package.blood" && name != "workspace.blood" { return blood.print.format_source(src)? }
+    if !is_manifest_name(name) { return blood.print.format_source(src)? }
     let workspace = name == "workspace.blood"
     validate_manifest(src, workspace)?
     let out = blood.print.format_data(src)?

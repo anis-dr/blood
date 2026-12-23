@@ -4,9 +4,33 @@ namespace blood.print
 /// a record, a tuple from parentheses or a comparison from type arguments.
 @derive(Copy)
 priv enum LayoutKind {
-    Plain, Block, Choice, Closure, Call, Record, Comprehension, Signature, Row, Arms, List, Tuple, SingleTuple, Angles, AngleEnd
-    Header { end: u32 }
-    Conditional { end: u32 }
+    Plain, Block, Choice, Closure, Call, Record, Comprehension, Signature, Row, Arms, List, Tuple, SingleTuple, Angles, Pipes
+}
+
+/// Groups are nested half-open token intervals. A child chooses its own
+/// breaks at its actual column, even when parent and child start together.
+/// The parser emits children first, so adjacent equal-precedence operations
+/// extend one group. A change in precedence starts a new parent instead.
+@derive(Copy, Eq)
+priv enum GroupKind { Delimited, Header, Conditional, Receiver, Infix { level: u8 } }
+
+@derive(Copy)
+priv struct LayoutGroup {
+    priv kind: GroupKind
+    priv end: u32
+    priv inner: u32
+    priv expanded: bool = false
+}
+
+priv fn nest_group(mut groups: Vec<LayoutGroup>, mut plan: Vec<LayoutToken>, start: u64, end: u64, kind: GroupKind) {
+    if start >= end { return }
+    let inner = plan[start].group
+    if inner > 0 && groups[inner.to_u64() - 1].kind == kind {
+        groups[inner.to_u64() - 1].end = end.to_u32()
+        return
+    }
+    groups.push(LayoutGroup { kind, end: end.to_u32(), inner })
+    plan[start].group = groups.len().to_u32()
 }
 
 /// Token indices fit in u32 under FORMAT_MAX_BYTES.
@@ -15,11 +39,10 @@ priv struct LayoutToken {
     priv flat: u64 = 0
     priv kind: LayoutKind = .Plain
     priv mate: u32 = 0
-    priv pipe_end: u32 = 0
-    priv rhs: u32 = 0
+    priv closes: u8 = 0
+    priv value: bool = false
     priv until: u32 = 0
-    priv chain_end: u32 = 0
-    priv logical_end: u32 = 0
+    priv group: u32 = 0
     priv space: bool = false
     priv broken: bool = false
     priv line: bool = false
@@ -31,7 +54,6 @@ priv struct LayoutToken {
     priv pipe_close: bool = false
     priv clause: bool = false
     priv compact: bool = false
-    priv level: u8 = 0
     priv wrap: u8 = 0
     priv binary: bool = false
     priv prefix: bool = false
@@ -42,12 +64,12 @@ priv struct LayoutToken {
 
 @inline
 priv fn group_end(plan: [LayoutToken], i: u64) -> u64 {
-    if plan[i].pipe_end > 0 { return plan[i].pipe_end.to_u64() }
     let mate = plan[i].mate.to_u64()
     if mate > i { mate } else { i }
 }
 
-priv fn layout_groups(src: str, index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface) -> Vec<LayoutToken> {
+priv fn layout_groups(src: str, index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface) -> (Vec<LayoutToken>, Vec<LayoutGroup>) {
+    let groups: Vec<LayoutGroup> = []
     let plan = Vec.with_capacity<LayoutToken>(ts.len)
     let stack: Vec<u64> = []
     for i in 0..ts.len {
@@ -61,17 +83,18 @@ priv fn layout_groups(src: str, index: [TokenBlock], ts: [blood.SourceToken], tr
                 let open = stack.pop() ?? continue
                 plan[open].mate = i.to_u32()
                 plan[i].mate = open.to_u32()
+                plan[i].closes = 1
             }
             _ => ()
         }
     }
-    mark_types(index, ts, tree, mut plan)
-    mark_exprs(index, ts, tree, mut plan)
-    mark_items(index, ts, tree, tree.items, mut plan)
-    mark_items(index, ts, tree, tree.members, mut plan)
+    mark_types(index, ts, tree, mut plan, mut groups)
+    mark_exprs(index, ts, tree, mut plan, mut groups)
+    mark_items(index, ts, tree, tree.items, mut plan, mut groups)
+    mark_items(index, ts, tree, tree.members, mut plan, mut groups)
     mark_gaps(ts, mut plan)
     measure_groups(src, ts, mut plan)
-    plan
+    (plan, groups)
 }
 
 /// Return the delimiter ending a node, stripping any grouping parentheses.
@@ -81,7 +104,7 @@ priv fn ending_group(index: [TokenBlock], ts: [blood.SourceToken], plan: [Layout
     if end > 0 && ts[end - 1].kind is blood.Tok.Punct { p } && p == close { plan[end - 1].mate.to_u64() } else { ts.len - 1 }
 }
 
-priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>) {
+priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>, mut groups: Vec<LayoutGroup>) {
     for e in tree.exprs {
         let start = token_at(index, e.span.lo)
         if ts[start].span.lo != e.span.lo || start + 1 >= ts.len { continue }
@@ -105,8 +128,8 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                         first += 1
                         last -= 1
                     }
-                    plan[first].logical_end = last.to_u32()
-                    plan[first].level = plan[op].wrap
+                    let level = plan[op].wrap
+                    nest_group(mut groups, mut plan, first, last, .Infix { level })
                 }
             }
             .DotCall { recv, .. } => {
@@ -114,8 +137,8 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let dot = token_at(index, base.span.hi)
                 plan[dot].until = end.to_u32()
                 plan[dot].receiver = true
-                if base.kind is .Call | .DotCall {
-                    plan[start].chain_end = end.to_u32()
+                if base.kind is .Call | .DotCall | .Propagate | .Field {
+                    nest_group(mut groups, mut plan, start, end, .Receiver)
                     plan[dot].method = true
                 }
                 let open = ending_group(index, ts, plan, e.span, .RParen)
@@ -125,18 +148,17 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let dot = token_at(index, tree.exprs[base.index()].span.hi)
                 plan[dot].until = end.to_u32()
                 plan[dot].receiver = true
-                if tree.exprs[base.index()].kind is .Field | .DotCall | .Call {
+                if tree.exprs[base.index()].kind is .Field | .DotCall | .Call | .Propagate {
                     plan[dot].method = true
-                    plan[start].chain_end = end.to_u32()
+                    nest_group(mut groups, mut plan, start, end, .Receiver)
                 }
             }
             .Default { operand, fallback } => {
                 let op = token_at(index, tree.exprs[operand.index()].span.hi)
                 plan[op].until = end.to_u32()
-                plan[op].wrap = 1
-                plan[start].level = 1
+                plan[op].wrap = 12
                 plan[token_at(index, tree.exprs[fallback.index()].span.lo)].until = end.to_u32()
-                plan[start].logical_end = end.to_u32()
+                nest_group(mut groups, mut plan, start, end, .Infix { level: 12 })
             }
             .List => {
                 let open = ending_group(index, ts, plan, e.span, .RBracket)
@@ -171,7 +193,7 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let last = token_at(index, tree.exprs[other.index()].span.lo)
                 plan[then_at].kind = .Choice
                 if ts[last].kind is blood.Tok.Punct { p: .LBrace } { plan[last].kind = .Choice }
-                plan[start].kind = .Conditional { end: end.to_u32() }
+                nest_group(mut groups, mut plan, start, end, .Conditional)
             }
             .If { then_branch, .. } => { plan[token_at(index, tree.exprs[then_branch.index()].span.lo)].soft = true }
             .For { body, .. } | .While { body, .. } => { plan[token_at(index, tree.exprs[body.index()].span.lo)].soft = true }
@@ -224,7 +246,7 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
     }
 }
 
-priv fn mark_items(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, items: [blood.SurfaceItem], mut plan: Vec<LayoutToken>) {
+priv fn mark_items(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, items: [blood.SurfaceItem], mut plan: Vec<LayoutToken>, mut groups: Vec<LayoutGroup>) {
     for item in items {
         let start = token_at(index, if item.head > item.span.lo { item.head } else { item.span.lo })
         let open = ending_group(index, ts, plan, item.span, .RBrace)
@@ -238,14 +260,29 @@ priv fn mark_items(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
             .Fn { ret, generics, .. } | .Sig { ret, generics, .. } => {
                 mark_generics(index, ts, tree, mut plan, generics)
                 let after = if ret is .Some(id) { token_at(index, tree.types[id.index()].span.hi) } else { name_end }
-                mark_header(ts, mut plan, name_end, token_at(index, item.span.hi), after)
+                let stop = open
+                if stop + 1 == ts.len { stop = token_at(index, item.span.hi) }
+                for contract in item.contracts {
+                    let cond = token_at(index, tree.exprs[contract.cond.index()].span.lo)
+                    if cond > 0 {
+                        plan[cond - 1].clause = true
+                        if cond - 1 < stop { stop = cond - 1 }
+                    }
+                }
+                mark_header(ts, mut plan, name_end, stop, after)
             }
             .Trait { generics, .. } | .Impl { generics, .. } => {
                 mark_generics(index, ts, tree, mut plan, generics)
-                if open + 1 < ts.len { plan[start].kind = .Header { end: open.to_u32() } }
+                if open + 1 < ts.len { nest_group(mut groups, mut plan, start, open, .Header) }
             }
-            .Layer | .Test => mark_header(ts, mut plan, name_end, open, name_end)
-            .Service if open + 1 < ts.len => { plan[start].kind = .Header { end: open.to_u32() } }
+            .Layer => mark_header(ts, mut plan, name_end, open, name_end)
+            .Test { guard, .. } => {
+                if guard is .Some(id) {
+                    let cond = token_at(index, tree.exprs[id.index()].span.lo)
+                    if cond > 0 { plan[cond - 1].clause = true }
+                }
+            }
+            .Service if open + 1 < ts.len => { nest_group(mut groups, mut plan, start, open, .Header) }
             _ => mark_generics(index, ts, tree, mut plan, item.generics)
         }
         for attr in item.attrs {
@@ -281,9 +318,9 @@ priv fn mark_items(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
             .Impl | .Trait | .Service => { plan[open].kind = .Block }
             .Fn | .Layer | .Test => {
                 plan[open].kind = .Block
-                if open + 1 < ts.len { plan[start].kind = .Header { end: open.to_u32() } }
+                if open + 1 < ts.len { nest_group(mut groups, mut plan, start, open, .Header) }
             }
-            .Sig => { plan[start].kind = .Header { end: token_at(index, item.span.hi).to_u32() } }
+            .Sig => { nest_group(mut groups, mut plan, start, token_at(index, item.span.hi), .Header) }
             _ => ()
         }
     }
@@ -307,11 +344,14 @@ priv fn layout_header(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start
         }
         if plan[i].clause {
             clauses.push(i)
-            if ts[i].newline || ts[i].kind is blood.Tok.Keyword { k: .Requires | .Ensures } || ts[i].kind is blood.Tok.Context { k: .Where } { separate = true }
+            if plan[i].comment || ts[i].kind is blood.Tok.Keyword { k: .Requires | .Ensures } || ts[i].kind is blood.Tok.Context { k: .Where } { separate = true }
             if ts[i + 1].kind is blood.Tok.Punct { p: .LBrace } && !(ts[i].kind is blood.Tok.Keyword { k: .Ensures }) { plan[i + 1].kind = .Row }
         }
         i = group_end(plan, i) + 1
     }
+    // Keep a short void signature together. After a written result or
+    // layer service list, give each effect row its own continuation.
+    if clauses.len() > 1 && params < end && group_end(plan, params) + 1 < clauses[0] { separate = true }
     let stop = if clauses.is_empty() { end } else { clauses[0] }
     let brace = if stop == end && ts[end].kind is blood.Tok.Punct { p: .LBrace } { 2u64 } else { 0u64 }
     if params < stop && column + plan[stop - 1].flat - plan[start].flat + brace > COLUMN_LIMIT {
@@ -334,7 +374,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
             let next = ts[i + 1]
             if blood.dot_starts_literal(next.kind, src[next.span.lo.to_u64()..next.span.hi.to_u64()]) { plan[i].method = false }
         }
-        let space = i > 0 && layout_space(ts, plan, i)
+        let space = i > 0 && (layout_space(ts, plan, i) || punctuation_needs_gap(src, ts[i - 1], t))
         plan[i].space = space
         let lo = t.span.lo.to_u64()
         let hi = t.span.hi.to_u64()
@@ -355,29 +395,40 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
         if plan[i].mate.to_u64() > i {
             stack.push(i)
             if plan[i].kind is .Block | .Arms && plan[i].mate.to_u64() > i + 1 { plan[i].broken = true }
-        } else if t.kind is blood.Tok.Punct { p: .RParen | .RBrace | .RBracket } || plan[i].kind is .AngleEnd {
-            let open = stack.pop() ?? continue
+        }
+        for n in 0..plan[i].closes.to_u64() {
+            let open = stack.pop() ?? break
             if plan[open].broken && !stack.is_empty() { plan[stack[stack.len() - 1]].broken = true }
         }
     }
+}
+
+/// Look up the boundary in the lexer's longest-match table before
+/// deleting a gap. Adjacent tokens in the input already passed the lexer.
+priv fn punctuation_needs_gap(src: str, left: blood.SourceToken, right: blood.SourceToken) -> bool {
+    if left.span.hi == right.span.lo || !(left.kind is .Punct && right.kind is .Punct) { return false }
+    if left.span.hi - left.span.lo > 1 && !(left.kind is blood.Tok.Punct { p: .Range }) { return false }
+    let pair: [u8; 2] = [src.byte(left.span.hi.to_u64() - 1), src.byte(right.span.lo.to_u64())]
+    if pair[0] == '/' && (pair[1] == '/' || pair[1] == '*') { return true }
+    blood.token_fixed(pair, 0, 2) is .Some(token) && token.width > 1
 }
 
 priv fn layout_space(ts: [blood.SourceToken], plan: [LayoutToken], i: u64) -> bool {
     let a = ts[i - 1]
     let b = ts[i]
     let tight = a.span.hi == b.span.lo
-    if plan[i].pipe_close || plan[i - 1].pipe_end > 0 || a.kind is blood.Tok.Punct { p: .Ellipsis } { return false }
+    if plan[i].pipe_close || plan[i - 1].kind is .Pipes || a.kind is blood.Tok.Punct { p: .Ellipsis } { return false }
     if b.kind is blood.Tok.Punct { p: .RParen | .RBracket | .Comma | .Colon | .Semi } || b.kind is .Pin { return false }
     if a.kind is blood.Tok.Punct { p: .LParen | .LBracket | .At | .Dollar | .Dot } { return false }
     if a.kind is blood.Tok.Punct { p: .LBrace } { return !(b.kind is blood.Tok.Punct { p: .RBrace }) }
     if b.kind is blood.Tok.Punct { p: .RBrace } { return true }
-    if b.kind is blood.Tok.Punct { p: .Assign } && blood.pratt_infix(a.kind) is .Some { return !tight }
+    if b.kind is blood.Tok.Punct { p: .Assign } && blood.pratt_infix(a.kind) is .Some { return plan[i - 1].closes > 0 || !tight }
     if plan[i].binary || plan[i - 1].binary { return true }
     if b.kind is blood.Tok.Punct { p: .Dot } {
         return plan[i].prefix || a.kind is blood.Tok.Punct { p: .Comma | .Colon | .Assign | .FatArrow | .Pipe | .Coalesce }
             || a.kind is blood.Tok.Keyword { k: .Let | .Return | .Break | .Move | .Mut } || a.kind is blood.Tok.Context { k: .Is }
     }
-    if plan[i - 1].pipe_close || plan[i].pipe_end > 0 { return true }
+    if plan[i - 1].pipe_close || plan[i].kind is .Pipes { return true }
     if a.kind is blood.Tok.Punct { p: .Assign } && i > 1 && ts[i - 2].kind is blood.Tok.Punct { p: .Range } { return false }
     if a.kind is blood.Tok.Punct { p: .Range } || b.kind is blood.Tok.Punct { p: .Range } { return b.kind is blood.Tok.Punct { p: .Range } && a.kind is blood.Tok.Punct { p: .Comma } }
     if b.kind is blood.Tok.Punct { p: .Lt | .Gt | .Shr } || a.kind is blood.Tok.Punct { p: .Lt } { return false }
@@ -397,7 +448,7 @@ priv fn layout_space(ts: [blood.SourceToken], plan: [LayoutToken], i: u64) -> bo
 
 priv fn layout_choice(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u64, end: u64, column: u64) {
     if start > 0 && ts[start - 1].kind is blood.Tok.Keyword { k: .Else } { return }
-    let expand = plan[start].broken || column + plan[end - 1].flat - plan[start].flat > COLUMN_LIMIT
+    let expand = plan[start].broken || column + flat_through(ts, plan, end) - plan[start].flat > COLUMN_LIMIT
     for i in start + 1..end {
         if (ts[i].newline && !plan[i].soft) || plan[i].broken { expand = true; break }
     }
@@ -409,25 +460,17 @@ priv fn layout_choice(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start
     }
 }
 
-/// A comparison can contain method calls. A break in the enclosing boolean
-/// chain belongs only to its logical operators, never to a receiver inside it.
-priv fn layout_chain(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u64, end: u64, column: u64, logical: bool) {
-    let arrow = if end < ts.len && ts[end].kind is blood.Tok.Punct { p: .FatArrow } { 3u64 } else { 0u64 }
-    let expand = column + plan[end - 1].flat - plan[start].flat + arrow > COLUMN_LIMIT
-    let i = start
-    while i < end {
-        let op = plan[i].wrap > 0 && plan[i].wrap == plan[start].level && i + 1 < end && !plan[i + 1].comment
-        let leading = ts[i].kind is blood.Tok.Punct { p: .And | .Or | .Pipe | .Coalesce }
-        if logical && op && !leading && expand {
-            plan[i + 1].line = true
-            plan[i + 1].until = end.to_u32()
-        }
-        if (logical && op && leading && expand) || (!logical && plan[i].method && expand) {
-            plan[i].line = true
-            plan[i].until = end.to_u32()
-        }
-        i = group_end(plan, i) + 1
-    }
+/// Include the suffix that must stay on this line when its parent
+/// breaks, such as a trailing operator, arm arrow or generated comma.
+priv fn flat_through(ts: [blood.SourceToken], plan: [LayoutToken], end: u64) -> u64 {
+    let tail = plan[end - 1]
+    if tail.comma { return tail.flat + 1 }
+    if end >= ts.len || plan[end].line || plan[end].omit || plan[end].comment { return tail.flat }
+    let next = ts[end].kind
+    if next is blood.Tok.Punct { p: .FatArrow | .LBrace | .Comma | .Question | .Semi }
+        || (plan[end].binary && !(next is blood.Tok.Punct { p: .And | .Or | .Pipe })) { return plan[end].flat }
+    if tail.pipe_close && !(next is blood.Tok.Punct { p: .RParen | .RBrace | .RBracket }) { return plan[end].flat }
+    tail.flat
 }
 
 /// Choose the broken alternative at the actual column. Jump over nested
@@ -436,9 +479,9 @@ priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: 
     let group = plan[open]
     let close = group.mate.to_u64()
     if close == open + 1 { return }
-    let list = group.kind is .Signature | .Row | .Call | .List | .Tuple | .Record | .Angles
+    let list = group.kind is .Signature | .Row | .Call | .List | .Tuple | .Record | .Angles | .Pipes
     let trailing = list && ts[close - 1].kind is blood.Tok.Punct { p: .Comma } && !plan[close - 1].comment
-    if !group.broken && column + plan[close].flat - group.flat <= COLUMN_LIMIT + (if trailing { 1 } else { 0 }) {
+    if !group.broken && column + flat_through(ts, plan, close + 1) - group.flat <= COLUMN_LIMIT + (if trailing { 1 } else { 0 }) {
         if trailing { plan[close - 1].omit = true }
         return
     }
@@ -453,10 +496,10 @@ priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: 
             return
         }
     }
-    if !(group.kind is .Closure) { plan[open + 1].line = true }
-    plan[close].line = true
+    if !(group.kind is .Closure | .Pipes) { plan[open + 1].line = true }
+    if !(group.kind is .Pipes) { plan[close].line = true }
+    if group.kind is .Pipes && trailing { plan[close - 1].omit = true }
     let i = open + 1
-    let angles = 0u64
     let separators = false
     let implicit = false
     while i < close {
@@ -464,29 +507,23 @@ priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: 
             && !(ts[i - 1].kind is blood.Tok.Punct { p: .Comma }) { implicit = true }
         let at = group_end(plan, i)
         let t = ts[at]
-        if !plan[at].binary {
-            if t.kind is blood.Tok.Punct { p: .Lt } { angles += 1 }
-            if angles > 0 && (t.kind is blood.Tok.Punct { p: .Gt | .Shr }) { angles -= 1 }
-            if angles > 0 && t.kind is blood.Tok.Punct { p: .Shr } { angles -= 1 }
+        if t.kind is blood.Tok.Punct { p: .Comma } && !(group.kind is .Closure | .Block) && (at + 1 < close || !(group.kind is .Pipes)) {
+            plan[at + 1].line = true
+            if at + 1 < close { separators = true }
         }
-        if angles == 0 {
-            if t.kind is blood.Tok.Punct { p: .Comma } && !(group.kind is .Closure | .Block) {
-                plan[at + 1].line = true
-                if at + 1 < close { separators = true }
-            }
-            if group.kind is .Closure && t.kind is blood.Tok.Punct { p: .FatArrow } { plan[at + 1].line = true }
-            if group.kind is .Block | .Choice | .Closure && t.kind is blood.Tok.Punct { p: .Semi } { plan[at + 1].line = true }
-            if group.kind is .Comprehension && (t.kind is blood.Tok.Keyword { k: .For | .If }) { plan[at].line = true }
-            if group.kind is .Record | .Arms && plan[at].field_end && !(ts[at + 1].kind is blood.Tok.Punct { p: .Comma }) {
-                plan[at].comma = true
-                plan[at + 1].line = true
-            }
+        if group.kind is .Closure && t.kind is blood.Tok.Punct { p: .FatArrow } { plan[at + 1].line = true }
+        if group.kind is .Block | .Choice | .Closure && t.kind is blood.Tok.Punct { p: .Semi } { plan[at + 1].line = true }
+        if group.kind is .Comprehension && (t.kind is blood.Tok.Keyword { k: .For | .If }) { plan[at].line = true }
+        if group.kind is .Record | .Arms && plan[at].field_end && !(ts[at + 1].kind is blood.Tok.Punct { p: .Comma }) {
+            plan[at].comma = true
+            plan[at + 1].line = true
         }
         i = at + 1
     }
     // The trailing comma itself never counts as a separator. Preserve
     // newline-separated lists, notably apply(a followed by -1).
     if group.kind is .Signature | .Row | .List | .Tuple | .Angles | .Call {
+        if group.kind is .Angles && plan[close].closes > 1 && plan[close].mate.to_u64() == open { return }
         let want = separators || (!implicit && !(group.kind is .Call))
         if trailing && !want { plan[close - 1].omit = true }
         if want && !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { plan[close - 1].comma = true }

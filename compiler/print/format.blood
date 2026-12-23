@@ -17,7 +17,29 @@ pub fn format_data(src: str) -> str fails { blood.Rejected } {
 }
 
 priv fn parse_source(src: str, data: bool) -> (blood.Surface, Vec<blood.SourceToken>) fails { blood.Rejected } {
-    if !data { return blood.parse_with_tokens(src)? }
+    if !data {
+        let (tree, tokens) = blood.parse_with_tokens(src)?
+        // The parser can consume only the first byte of >= as a type
+        // terminator. Expose its two logical tokens to both layout and
+        // verification. A comparison has no type ending between the bytes.
+        let split = Set.new<u32>()
+        for ty in tree.types {
+            let at = ty.span.hi.to_u64()
+            if at > 0 && at < src.len() && src.byte(at - 1) == '>' && src.byte(at) == '=' {
+                let _ = split.insert(ty.span.hi)
+            }
+        }
+        if split.is_empty() { return (tree, tokens) }
+        let parts = Vec.with_capacity<blood.SourceToken>(tokens.len() + split.len())
+        for t in tokens {
+            if t.kind is blood.Tok.Punct { p: .Ge } && split.contains(t.span.lo + 1) {
+                let mid = t.span.lo + 1
+                parts.push(blood.SourceToken { kind: .Punct { p: .Gt }, span: blood.TextSpan { lo: t.span.lo, hi: mid }, newline: t.newline })
+                parts.push(blood.SourceToken { kind: .Punct { p: .Assign }, span: blood.TextSpan { lo: mid, hi: t.span.hi }, newline: false })
+            } else { parts.push(t) }
+        }
+        return (tree, parts)
+    }
     let (tree, _) = blood.parse_data_expr(src)?
     let ts = blood.parse_lex(src)?
     let tokens = Vec.with_capacity<blood.SourceToken>(ts.len())
@@ -62,17 +84,36 @@ priv fn format_bounded(src: str, limit: u64, data: bool) -> str fails { blood.Re
 }
 
 priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64) -> SourceLayout fails { blood.Rejected } {
-    let plan = layout_groups(src, index, ts, tree)
+    let (plan, groups) = layout_groups(src, index, ts, tree)
     let out = SourceLayout { text: std.text.with_capacity(src.len()), limit }
     let first = blood.lex_script_start(src)
     let prev = first
     out.text.push(src[0..first])
     let eol = if src.contains("\r\n") { "\r\n" } else if src.contains("\r") && !src.contains("\n") { "\r" } else { "\n" }
     let depth = 0u64
+    let active: Vec<LayoutGroup> = []
     let hanging: Vec<(u64, u64)> = []
     for i in 0..ts.len {
         let t = ts[i]
-        let closing = t.kind is blood.Tok.Punct { p: .RBrace | .RBracket | .RParen } || plan[i].kind is .AngleEnd
+        let closing = plan[i].closes > 0
+        while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
+            active.truncate(active.len() - 1)
+        }
+        if !active.is_empty() && (plan[i].wrap > 0 || plan[i].method) {
+            let owner = active[active.len() - 1]
+            if owner.kind is .Receiver && plan[i].method && owner.expanded {
+                plan[i].line = true
+                plan[i].until = owner.end
+            }
+            if owner.kind is .Infix { level } && level == plan[i].wrap {
+                let leading = t.kind is blood.Tok.Punct { p: .And | .Or | .Pipe | .Coalesce }
+                plan[i].until = owner.end
+                plan[i + 1].until = owner.end
+                if owner.expanded && !plan[i + 1].comment {
+                    if leading { plan[i].line = true } else { plan[i + 1].line = true }
+                }
+            }
+        }
         while !hanging.is_empty() {
             let (until, level) = hanging[hanging.len() - 1]
             if until > i && (!closing || level < depth) { break }
@@ -85,8 +126,8 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             out.commas.push(CommaEdit { at: i.to_u32(), remove: true })
             continue
         }
-        let rhs = plan[i].rhs.to_u64()
-        if rhs > i && !t.newline && !plan[i].line && out.column + plan[rhs - 1].flat - plan[i - 1].flat > COLUMN_LIMIT {
+        let rhs = plan[i].until.to_u64()
+        if plan[i].value && rhs > i && !plan[i].comment && !plan[i].line && out.column + flat_through(ts, plan, rhs) - plan[i - 1].flat > COLUMN_LIMIT {
             // Prefer a break within a structured value if its head still fits.
             let head = i
             while head < rhs && plan[head].mate.to_u64() <= head && plan[head].wrap == 0 && !plan[head].method && !plan[head].multiline { head += 1 }
@@ -99,7 +140,13 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         let edge = if i == 0 { first == 0 || first == 3 && src.byte(0) == 239 } else { plan[i - 1].mate.to_u64() > i - 1 }
         let line = !join && push_gap(mut out, src, prev, lo, indent, i == 0 && (first == 0 || first == 3 && src.byte(0) == 239), edge, closing, t.kind is .End, eol)?
         if t.kind is .End { break }
-        if closing && !plan[i].compact && depth > 0 { depth -= 1 }
+        if closing {
+            for n in 0..plan[i].closes.to_u64() {
+                let group = active.pop() ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
+                if !(group.kind is .Delimited) { fail blood.parse_gap(t.span.lo, "overlapping layout groups") }
+                if group.expanded { depth -= 1 }
+            }
+        }
         // The flat prefix already includes any space before this token.
         let columns = plan[i].flat - (if i == 0 { 0 } else { plan[i - 1].flat })
         if line || plan[i].line {
@@ -118,17 +165,26 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             while last > lo && src.byte(last - 1) != '\n' && src.byte(last - 1) != '\r' { last -= 1 }
             out.column = std.text.char_count(src[last..hi])
         }
-        let step = plan[i]
-        match step.kind {
-            .Header { end } => layout_header(ts, mut plan, i, end.to_u64(), out.column)
-            .Conditional { end } => layout_choice(ts, mut plan, i, end.to_u64(), out.column)
-            _ => ()
+        let id = plan[i].group
+        while id > 0 {
+            let group = groups[id.to_u64() - 1]
+            let last = group.end.to_u64()
+            match group.kind {
+                .Delimited => ()
+                .Header => layout_header(ts, mut plan, i, last, out.column)
+                .Conditional => layout_choice(ts, mut plan, i, last, out.column)
+                .Infix | .Receiver => {
+                    group.expanded = out.column + flat_through(ts, plan, last) - plan[i].flat > COLUMN_LIMIT
+                }
+            }
+            active.push(group)
+            id = group.inner
         }
-        if step.chain_end.to_u64() > i { layout_chain(ts, mut plan, i, step.chain_end.to_u64(), out.column, false) }
-        if step.logical_end.to_u64() > i { layout_chain(ts, mut plan, i, step.logical_end.to_u64(), out.column, true) }
         if plan[i].mate.to_u64() > i {
             layout_group(ts, mut plan, i, out.column)
-            if !plan[i].compact { depth += 1 }
+            let indent = !plan[i].compact
+            active.push(LayoutGroup { kind: .Delimited, end: plan[i].mate, inner: 0, expanded: indent })
+            if indent { depth += 1 }
         }
         if plan[i].comma {
             push_source(mut out, 0, ",")?

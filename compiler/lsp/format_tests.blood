@@ -53,3 +53,25 @@ test "range formatting edits only the selected declaration and handles empty ite
     assert edits[0].range.end == Position { line: 0, character: 9 }
     assert s.docs.get_text_cloned(uri) == .Some(src)
 }
+
+test "format ranges own indentation and separate glued neighbors without consuming comments" {
+    for enc in [PositionEncoding.Utf8, PositionEncoding.Utf16] {
+        for sample in [
+            ("a.blood", "    fn a(){1}", 5u64, "fn a() {\n  1\n}\n"),
+            ("a.blood", "fn a(){1}fn b(){2}", 10u64, "fn a(){1}\nfn b() {\n  2\n}\n"),
+            ("a.blood", "fn a(){1}fn b(){2}", 1u64, "fn a() {\n  1\n}\nfn b(){2}"),
+            ("a.blood", "// 🩸\r\n  fn a(){1} // keep\r\nfn b(){2}", 12u64, "// 🩸\r\nfn a() {\r\n  1\r\n} // keep\r\nfn b(){2}"),
+            ("package.blood", "Package{name:\"app\"}", 3u64, "Package { name: \"app\" }\n"),
+            ("workspace.blood", "Workspace{members:[]}", 2u64, "Workspace { members: [] }\n")
+        ] {
+            let src = sample.1
+            let doc = OpenDoc { uri: "file:///w/${sample.0}", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
+            let start = doc.index.offset_to_position(src, sample.2, enc)
+            let end = doc.index.offset_to_position(src, sample.2 + 1, enc)
+            let edits = formatting_edits(doc, enc, .Some(Range { start, end }))
+            assert edits.len() == 1
+            let edit = edits[0]
+            assert apply_ranged_change(src, doc.index, edit.range, edit.new_text, enc)? == sample.3
+        }
+    }
+}

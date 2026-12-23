@@ -358,7 +358,7 @@ priv fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<
         let lo = doc.index.position_to_offset(doc.text, range.start, enc)
         let hi = doc.index.position_to_offset(doc.text, range.end, enc)
         if hi < lo || doc.index.offset_to_position(doc.text, lo, enc) != range.start || doc.index.offset_to_position(doc.text, hi, enc) != range.end { return [] }
-        if lo > 0 || hi < doc.text.len() {
+        if (lo > 0 || hi < doc.text.len()) && !blood.drive_core.is_manifest_name(std.path.file_name(path) ?? "") {
             return selected_items(doc, enc, text, lo, hi)
         }
     }
@@ -367,7 +367,7 @@ priv fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<
 }
 
 /// Expand a selection to complete declarations. Keep both boundaries in
-/// source bytes, including neighboring comments. Reformat the proposed
+/// source bytes and leave neighboring comments untouched. Reformat the proposed
 /// splice as a whole to reject edits that would change the surrounding parse.
 priv fn selected_items(doc: OpenDoc, enc: PositionEncoding, text: str, lo: u64, hi: u64) -> Vec<TextEdit> {
     let before = blood.parse(doc.text) ?? return []
@@ -377,20 +377,38 @@ priv fn selected_items(doc: OpenDoc, enc: PositionEncoding, text: str, lo: u64, 
     let last = 0u64
     for i in 0..before.items.len() {
         let span = before.items[i].span
-        if span.hi.to_u64() <= lo || (span.lo.to_u64() >= hi && (hi > lo || span.lo.to_u64() > lo)) { continue }
+        let at = item_indent(doc.text, span.lo.to_u64())
+        if span.hi.to_u64() <= lo || (at >= hi && (hi > lo || at > lo)) { continue }
         if first > i { first = i }
         last = i
     }
     if first >= before.items.len() { return [] }
-    let start = before.items[first].span.lo.to_u64()
+    let start = item_indent(doc.text, before.items[first].span.lo.to_u64())
     let end = before.items[last].span.hi.to_u64()
-    let replacement = text[after.items[first].span.lo.to_u64()..after.items[last].span.hi.to_u64()]
+    let newline = if text.ends_with("\r\n") { "\r\n" } else if text.ends_with("\r") { "\r" } else { "\n" }
+    let replacement = ""
+    if start > blood.lex_script_start(doc.text) && doc.text.byte(start - 1) != '\n' && doc.text.byte(start - 1) != '\r' {
+        replacement.push(newline)
+    }
+    replacement.push(text[after.items[first].span.lo.to_u64()..after.items[last].span.hi.to_u64()])
+    let next = end
+    while next < doc.text.len() && (doc.text.byte(next) == ' ' || doc.text.byte(next) == '\t') { next += 1 }
+    if next == doc.text.len() || (last + 1 < before.items.len() && next == before.items[last + 1].span.lo.to_u64()) {
+        end = next
+        replacement.push(newline)
+    }
     if replacement == doc.text[start..end] { return [] }
     let candidate = "${doc.text[0..start]}$replacement${doc.text[end..doc.text.len()]}"
     let check = blood.print.format_source(candidate) ?? return []
     if check != text { return [] }
     let range = Range { start: doc.index.offset_to_position(doc.text, start, enc), end: doc.index.offset_to_position(doc.text, end, enc) }
-    [TextEdit { range, new_text: replacement.clone() }]
+    [TextEdit { range, new_text: replacement }]
+}
+
+priv fn item_indent(text: str, offset: u64) -> u64 {
+    let at = offset
+    while at > 0 && (text.byte(at - 1) == ' ' || text.byte(at - 1) == '\t') { at -= 1 }
+    at
 }
 
 fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) -> Vec<LspEvent> {

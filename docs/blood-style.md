@@ -3,13 +3,15 @@
 ```blood
 namespace hello
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("hello, world\n")?
+  std.sys.Stdio.write_out("hello, world\n")?
 }
 ```
 
 ## Formatting source
 
-`blood fmt src tests/main.blood` updates source files in place. It uses two spaces per level with a soft 80-column limit. A nonempty file ends in one line break. Comments, strings and significant line breaks can keep a line over the limit.
+`blood fmt src tests/main.blood` updates source files in place. It uses two spaces per level with a soft 80-column limit. A nonempty file ends in one line break. `blood new` formats its generated sources and manifests before writing them. Comments, strings and significant line breaks can keep a line over the limit.
+
+The formatter fits nested expressions at the column where they start. It keeps line breaks that separate arguments or statements and puts multiple effect clauses on separate lines after an explicit return type. For example, moving `-1` up next to `a` in `apply(a` followed by `-1)` would turn two arguments into subtraction. Separate closing angles such as `Box<Box<u8> >` keep a space so they remain two tokens.
 
 - Preview a patch with `blood fmt --diff .`. Patch paths must be inside the current directory. Use `blood fmt --check .` for a list of files that need edits. Both leave files untouched and exit 0 for clean input, 1 for pending edits and 2 on error. Add `--json` for the command envelope.
 - `blood fmt -` or `blood fmt --stdin` reads a single buffer and prints the result. [Editor setup](../editors/README.md) covers VS Code, Neovim and Zed.
@@ -27,9 +29,9 @@ This loop says how to fill a list:
 ```blood
 let names: Vec<str> = []
 for entry in entries {
-    if entry.ok {
-        names.push(entry.name.clone())
-    }
+  if entry.ok {
+    names.push(entry.name.clone())
+  }
 }
 ```
 
@@ -75,7 +77,11 @@ pub struct Door { pub open: bool, pub locked: bool }
 This one can't, so nobody has to check:
 
 ```blood
-pub enum Door { Open, Closed, Locked }
+pub enum Door {
+  Open,
+  Closed,
+  Locked,
+}
 ```
 
 - **One id type per arena:** [`TyId`](../compiler/ir/ty.blood)/[`LocalId`](../compiler/ir/id.blood) wrap `priv raw: u32`; index arenas by `Ordinal`, not bare ints.
@@ -257,8 +263,8 @@ Put the builder first, data and options next, and the content callback last. A l
 
 ```blood
 ui.kit.card_toned(mut v, "account", .Elevated, theme) { v =>
-    ui.kit.section_heading(mut v, "title", "Account", theme)
-    v.text("name", name, ui.StyleId.none())
+  ui.kit.section_heading(mut v, "title", "Account", theme)
+  v.text("name", name, ui.StyleId.none())
 }
 ```
 

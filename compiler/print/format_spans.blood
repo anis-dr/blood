@@ -8,12 +8,15 @@ priv fn mark_pipes(index: [TokenBlock], ts: [blood.SourceToken], mut plan: Vec<L
     let close = if last == 0 { open + 1 } else { token_at(index, last) }
     if close < end && ts[close].kind is blood.Tok.Punct { p: .Comma } { close += 1 }
     if close > open && close < end && ts[close].kind is blood.Tok.Punct { p: .Pipe } {
-        plan[open].pipe_end = close.to_u32()
+        plan[open].kind = .Pipes
+        plan[open].mate = close.to_u32()
+        plan[close].mate = open.to_u32()
+        plan[close].closes = 1
         plan[close].pipe_close = true
     }
 }
 
-priv fn mark_types(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>) {
+priv fn mark_types(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>, mut groups: Vec<LayoutGroup>) {
     for ty in tree.types {
         let start = token_at(index, ty.span.lo)
         if ts[start].span.lo == ty.span.lo { mark_value(ts, mut plan, start, token_at(index, ty.span.hi)) }
@@ -34,12 +37,11 @@ priv fn mark_types(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
         if pat.kind is .Or { alts } {
             let start = token_at(index, pat.span.lo)
             let end = token_at(index, pat.span.hi)
-            plan[start].logical_end = end.to_u32()
+            nest_group(mut groups, mut plan, start, end, .Infix { level: 13 })
             for alt in alts {
                 let pipe = token_at(index, tree.pats[alt.index()].span.hi)
                 if pipe < end && ts[pipe].kind is blood.Tok.Punct { p: .Pipe } {
-                    plan[pipe].wrap = 1
-                    plan[start].level = 1
+                    plan[pipe].wrap = 13
                     plan[pipe].until = end.to_u32()
                 }
             }
@@ -47,8 +49,8 @@ priv fn mark_types(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
     }
 }
 
-/// Only pair physical angle tokens. A shared >> still belongs to the
-/// lexer, so never split it to introduce a comma or a break.
+/// Both type groups can end on the same physical >>. Close them at
+/// once, without splitting the token or inserting a comma between halves.
 priv fn mark_generics(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>, params: [blood.SurfaceGeneric]) {
     if params.len == 0 { return }
     let last = params[params.len - 1]
@@ -64,12 +66,14 @@ priv fn mark_arguments(index: [TokenBlock], ts: [blood.SourceToken], tree: blood
 priv fn mark_angles(index: [TokenBlock], ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u32, end: u32) {
     let first = token_at(index, start)
     let close = token_at(index, end)
-    if first == 0 || close <= first || ts[close - 1].span.hi > end { return }
+    if first == 0 || close <= first { return }
+    if ts[close - 1].span.hi > end { close -= 1 }
     if ts[close].kind is blood.Tok.Punct { p: .Comma } { close += 1 }
-    if !(ts[first - 1].kind is blood.Tok.Punct { p: .Lt }) || !(ts[close].kind is blood.Tok.Punct { p: .Gt }) { return }
+    if !(ts[first - 1].kind is blood.Tok.Punct { p: .Lt }) || !(ts[close].kind is blood.Tok.Punct { p: .Gt | .Shr }) { return }
+    if plan[first - 1].kind is .Angles { return }
     plan[first - 1].kind = .Angles
     plan[first - 1].mate = close.to_u32()
-    plan[close].kind = .AngleEnd
+    plan[close].closes += 1
     plan[close].mate = (first - 1).to_u32()
 }
 
@@ -80,14 +84,20 @@ priv fn mark_header(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, name_en
     if i < end && plan[i].kind is .Angles { i = group_end(plan, i) + 1 }
     if i < end && ts[i].kind is blood.Tok.Punct { p: .LParen } {
         plan[i].kind = .Signature
+        plan[i].soft = true
         i = group_end(plan, i) + 1
     }
-    if i < after { i = after }
+    if i < after {
+        if ts[i].kind is blood.Tok.Punct { p: .Arrow } { plan[i].soft = true }
+        i = after
+    }
     while i < end {
-        if ts[i].kind is blood.Tok.Context { k: .Needs | .Fails | .Where } || ts[i].kind is blood.Tok.Keyword { k: .Requires | .Ensures } {
+        if ts[i].kind is blood.Tok.Context { k: .Needs | .Fails } && !(ts[i - 1].kind is blood.Tok.Punct { p: .Dot }) {
             plan[i].clause = true
-            if ts[i + 1].kind is blood.Tok.Punct { p: .LBrace } && !(ts[i].kind is blood.Tok.Keyword { k: .Ensures }) {
+            plan[i].soft = true
+            if ts[i + 1].kind is blood.Tok.Punct { p: .LBrace } {
                 plan[i + 1].kind = .Row
+                plan[i + 1].soft = true
             }
         }
         i = group_end(plan, i) + 1
@@ -102,23 +112,25 @@ priv fn mark_gaps(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>) {
         if i > 0 {
             let prev = ts[i - 1]
             let open = if stack.is_empty() { 0u64 } else { stack[stack.len() - 1] }
-            let list = !stack.is_empty() && plan[open].kind is .Signature | .Row | .Call | .List | .Tuple | .Record | .Angles
-            if list && (open + 1 == i || plan[open].mate.to_u64() == i || prev.kind is blood.Tok.Punct { p: .Comma }) {
-                plan[i].soft = true
+            if !stack.is_empty() {
+                let edge = open + 1 == i || plan[open].mate.to_u64() == i
+                let separated = prev.kind is blood.Tok.Punct { p: .Comma | .Semi }
+                let braces = ts[open].kind is blood.Tok.Punct { p: .LBrace }
+                if (edge || separated) && (!braces || plan[open].kind is .Record | .Row | .Choice) { plan[i].soft = true }
             }
             if prev.kind is blood.Tok.Punct { p: .RBrace } && ts[i].kind is blood.Tok.Keyword { k: .Else } { plan[i].soft = true }
             if ts[i].kind is blood.Tok.Punct { p: .LBrace } && plan[i].kind is .Choice { plan[i].soft = true }
             if plan[open].kind is .Closure && prev.kind is blood.Tok.Punct { p: .FatArrow } {
                 plan[i].until = 0
-                plan[i].rhs = 0
-            }
+                plan[i].value = false
+            } else if plan[i].value { plan[i].soft = true }
             if plan[i].receiver || plan[i].wrap > 0 || plan[i - 1].wrap > 0 || plan[i - 1].mate.to_u64() == i {
                 plan[i].soft = true
             }
             if plan[i].comment || plan[i].line || prev.kind is .Doc { plan[i].soft = false }
         }
         if plan[i].mate.to_u64() > i { stack.push(i) }
-        else if !stack.is_empty() && plan[stack[stack.len() - 1]].mate.to_u64() == i { stack.truncate(stack.len() - 1) }
+        while !stack.is_empty() && plan[stack[stack.len() - 1]].mate.to_u64() == i { stack.truncate(stack.len() - 1) }
     }
 }
 
@@ -129,7 +141,7 @@ priv fn mark_value(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u
     if ts[start].kind is blood.Tok.Punct { p: .LBrace } { return }
     if ts[start - 1].kind is blood.Tok.Punct { p: .Assign | .Colon | .FatArrow | .Arrow } {
         plan[start].until = end.to_u32()
-        plan[start].rhs = end.to_u32()
+        plan[start].value = true
     }
 }
 

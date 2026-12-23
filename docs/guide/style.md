@@ -6,9 +6,9 @@ successful entries:
 ```blood
 let names: Vec<str> = []
 for entry in entries {
-    if entry.ok {
-        names.push(entry.name.clone())
-    }
+  if entry.ok {
+    names.push(entry.name.clone())
+  }
 }
 ```
 
@@ -37,13 +37,19 @@ seeing.
 This door can be open and locked at once:
 
 ```blood
-@derive(Copy) pub struct Door { pub open: bool, pub locked: bool }
+@derive(Copy)
+pub struct Door { pub open: bool, pub locked: bool }
 ```
 
 This one cannot, so nobody has to check:
 
 ```blood
-@derive(Copy) pub enum Door { Open, Closed, Locked }
+@derive(Copy)
+pub enum Door {
+  Open,
+  Closed,
+  Locked,
+}
 ```
 
 ## Packages, folders, files
@@ -69,8 +75,8 @@ next and the callback last:
 
 ```blood
 ui.kit.card_toned(mut v, "account", .Elevated, theme) { v =>
-    ui.kit.section_heading(mut v, "title", "Account", theme)
-    v.text("name", name, ui.StyleId.none())
+  ui.kit.section_heading(mut v, "title", "Account", theme)
+  v.text("name", name, ui.StyleId.none())
 }
 ```
 

@@ -98,7 +98,7 @@ test "format distinguishes ranges, updates, labels and grouped values" {
     assert_format("fn f(){let x=0..=n\nlet y=data[..=n]\nfor i in 0..=10{total+=i}}",
         "fn f() {\n  let x = 0..=n\n  let y = data[..=n]\n  for i in 0..=10 {\n    total += i\n  }\n}")?
     assert_format("fn f(){call((\nvalue\n),label:true)}",
-        "fn f() {\n  call(\n    (\n      value\n    ),\n    label: true,\n  )\n}")?
+        "fn f() {\n  call((value), label: true)\n}")?
 }
 
 test "format fits return types and hangs contract and effect clauses" {
@@ -229,4 +229,70 @@ test "format type arguments stop before later comparisons and shared angle tails
     let out = format_source(src)?
     assert out.contains("if part.len() > 0 {")
     assert format_source(out)? == out
+}
+
+test "format keeps separate punctuation and recognizes real contract boundaries" {
+    assert_format("fn f(cb:| | ->u64){invoke(| | 2u64)}",
+        "fn f(cb: | | -> u64) {\n  invoke(| | 2u64)\n}")?
+    assert_format("fn f(x:Box<Box<u8>\n>){let y:Box<u8> = x\nlet z:Box<u8>=x}",
+        "fn f(x: Box<Box<u8> >) {\n  let y: Box<u8> = x\n  let z: Box<u8> = x\n}")?
+    assert_format("fn f(x:T) requires x.fails() requires needs>0 && fails==0{x}",
+        "fn f(x: T)\n  requires x.fails()\n  requires needs > 0 && fails == 0\n{\n  x\n}")?
+    assert_format("fn f(){call(|x,y,|x+y)}", "fn f() {\n  call(|x, y| x + y)\n}")?
+}
+
+test "format chooses breaks in nested groups and propagating chains" {
+    let src = "fn f(){first_value_is_enabled && second_value_is_enabled && third_value_is_enabled && fourth_value_is_enabled || fallback\nclient.connect()?.load_configuration()?.open_workspace()?.prepare_session()?.start()?\nfirst_long_variable + second_long_variable + // why\nthird_long_variable + fourth_long_variable}"
+    let out = format_source(src)?
+    assert out.contains("\n    && second_value_is_enabled") && out.contains("\n    || fallback")
+    assert out.contains("connect()?\n    .load_configuration()?\n    .open_workspace()?")
+    assert out.contains(" + // why\n    third_long_variable +\n    fourth_long_variable")
+}
+
+test "format ignores optional newlines around values and delimiters" {
+    for pair in [
+        ("let x=\n1", "let x=1"),
+        ("let x:\n[\nu64;\n4\n]=xs", "let x:[u64;4]=xs"),
+        ("let a:\n[\nu64\n]=xs[\n1..2\n]", "let a:[u64]=xs[1..2]"),
+        ("xs[\n0\n]", "xs[0]"),
+        ("(\na+b\n)*c", "(a+b)*c"),
+        ("match x{.Some(\nx\n)=>\nx}", "match x{.Some(x)=>x}"),
+        ("let y=if x{\n1\n}else{\n2\n}", "let y=if x{1}else{2}")
+    ] {
+        let a = format_source("fn f(){${pair.0}}")?
+        let b = format_source("fn f(){${pair.1}}")?
+        assert a == b
+    }
+    assert_format("fn f(a:\nu64)->\nu64{a}", "fn f(a: u64) -> u64 {\n  a\n}")?
+}
+
+test "format includes attached punctuation when fitting child groups" {
+    let name = std.text.repeat("a", 21)
+    let ty = std.text.repeat("T", 20)
+    for src in [
+        "fn f(){let x=foo(|a:$ty,b:$ty,c:$ty| a)}",
+        "fn f(){let a=$name+$name+$name>0&&test_value}",
+        "fn f(){match x{.Some($name,$name)=>$name,_=>0}}",
+        "fn f(){if $name && $name && $name && x {ok()}}",
+        "fn f(x:Container<Inner<$ty,$ty,$ty,$ty>>){x}"
+    ] {
+        let out = format_source(src)?
+        for line in out.lines() { assert line.len() <= 80 }
+        assert format_source(out)? == out
+    }
+    let out = format_source("fn f(){invoke(|a:$ty,b:$ty,c:$ty,d:$ty| a)}")?
+    assert out.contains("|a: $ty,\n") && out.contains("b: $ty,\n") && out.contains("d: $ty| a")
+    assert_format("fn f(x:Box<u8>){let z:Box<u8>=x\nlet b=z.value>=1}",
+        "fn f(x: Box<u8>) {\n  let z: Box<u8> = x\n  let b = z.value >= 1\n}")?
+}
+
+test "format keeps multiline effect rows indented and joins short header breaks" {
+    for header in ["fn f() needs {F}", "fn f()\nneeds\n{ F }"] {
+        assert_format("$header {1}", "fn f() needs { F } {\n  1\n}")?
+    }
+    assert_format("fn f() -> u64 needs { F } fails { E } {1}",
+        "fn f() -> u64\n  needs { F }\n  fails { E }\n{\n  1\n}")?
+    assert_format("fn f() -> u64\nneeds { F }\nfails { E } {1}",
+        "fn f() -> u64\n  needs { F }\n  fails { E }\n{\n  1\n}")?
+    assert_format("fn f\n(x:\nu64)\n->\nu64\n{x}", "fn f(x: u64) -> u64 {\n  x\n}")?
 }
