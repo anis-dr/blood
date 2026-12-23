@@ -38,6 +38,19 @@ priv fn exec_fmt(paths: [str], apply: Apply, patch: bool) -> (str, u8) needs { s
     (output, code)
 }
 
+/// A directory walk already yields stored spellings. For explicit macOS
+/// operands ask the kernel, since case and Unicode aliases can cover any
+/// component. Compare identities only to validate the open, never as the
+/// deduplication key: distinct hard links each need their own patch.
+priv fn fmt_stored_path(path: str, stat: std.sys.Stat) -> Option<str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .None
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let held = std.sys.Fs.stat_fd(fd) ?? return .None
+    let .Some(id) = stat.file_id() else { return .None }
+    if held.kind != stat.kind || held.file_id() != .Some(id) { return .None }
+    std.sys.Fs.darwin_path(fd)
+}
+
 priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, apply: Apply, patch: bool) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
     let flavor = std.path.host_flavor()
     // Validate every directory component before lexical normalization can
@@ -63,16 +76,19 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
         }
     }
     let clean = std.path.normalize_in(flavor, raw)
+    let stat = try { std.sys.Fs.lstat(clean)? } catch {
+        std.sys.IoError { kind, .. } => return ("fmt: $clean: ${kind.message()}\n", 2)
+    }
+    if stat.kind is .Symlink && explicit { return ("fmt: $clean is a symbolic link\n", 2) }
+    if stat.kind is .Symlink { return ("", 0) }
+    if explicit && std.os.target() is .MacOs && stat.kind is .File | .Dir {
+        clean = fmt_stored_path(clean, stat) ?? return ("fmt: cannot resolve stored path $clean\n", 2)
+    }
     let rel = std.path.relative_in(flavor, cwd, clean)
     let outside = rel.starts_with("../") || rel == ".." || std.path.is_abs_in(flavor, rel)
         || (flavor is .Windows && rel.starts_with("..\\"))
     if patch && outside { return ("fmt: --diff requires paths inside the working directory: $clean\n", 2) }
     let path = if outside { clean.clone() } else { rel }
-    let stat = try { std.sys.Fs.lstat(clean)? } catch {
-        std.sys.IoError { kind, .. } => return ("fmt: $path: ${kind.message()}\n", 2)
-    }
-    if stat.kind is .Symlink && explicit { return ("fmt: $path is a symbolic link\n", 2) }
-    if stat.kind is .Symlink { return ("", 0) }
     if !seen.insert_str_view(clean) { return ("", 0) }
     if stat.kind is .Dir {
         let entries = std.sys.Fs.list(clean) ?? return ("fmt: cannot list $path\n", 2)

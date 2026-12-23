@@ -101,3 +101,30 @@ test "fmt stdin skips script and doc lines for dispatch but validates the comple
         assert fmt_text("-", "$header$sample", .Commit, false).1 == 2
     }
 }
+
+test "fmt uses stored macOS names for manifests, directory aliases and hard links" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let dir = "$root/Samples"
+        std.os.mkdir_all(dir)?
+        std.sys.write_text("$dir/package.blood", "Package{name:\"demo\"}")?
+        std.sys.write_text("$dir/a.blood", "fn f(){1}")?
+        let parent = std.os.DirFd.open_dir(dir)?
+        defer std.os.DirFd.close_quiet(move parent)
+        parent.link_at_bytes(b"a.blood", parent, b"hard.blood", 0)?
+        std.sys.Fs.symlink("a.blood", "$dir/link.blood")?
+        assert exec_fmt(["$dir/link.blood"], .Commit, false).1 == 2
+        if (try std.sys.Fs.lstat("$dir/A.blood")).is_err() {
+            std.sys.write_text("$dir/A.blood", "fn g(){2}")?
+            let (report, code) = exec_fmt(["$dir/A.blood", "$dir/a.blood"], .DryRun, false)
+            assert code == 1 && report.split("would format").len() == 3
+        } else {
+            let (report, code) = exec_fmt(["$root/samples/A.blood", "$dir/HARD.blood", "$dir/PACKAGE.blood", "$root/SAMPLES"], .DryRun, false)
+            assert code == 1 && report.split("would format").len() == 4
+            for file in ["a.blood", "hard.blood", "package.blood"] { assert report.contains("/Samples/$file\n") }
+        }
+    }
+}
