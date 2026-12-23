@@ -434,3 +434,16 @@ test "parse_with_tokens retains the lexer stream through doc routing, moved text
         }
     }
 }
+
+test "retained source tokens distinguish separators and type angles from lookahead and shifts" {
+    let src = "fn f(){let x: Vec<Vec<u8>> = a\napply(x\n-1,\n2)\n[x >> 1]}"
+    let (_, ts) = parse_with_tokens(src)?
+    let separators: Vec<str> = []
+    let angles = 0u64
+    for t in ts {
+        if t.separator { separators.push(src[t.span.lo.to_u64()..t.span.hi.to_u64()].clone()) }
+        angles += t.angles.to_u64()
+    }
+    assert separators == ["apply", "-", "["]
+    assert angles == 4
+}

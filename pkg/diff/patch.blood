@@ -239,8 +239,8 @@ priv fn patch_capacity(c: Comparison, a: [u8], b: [u8], context: u64) -> u64 {
     size
 }
 
-/// Raw file names, including non-UTF-8 bytes. C-quote ambiguous names
-/// before a patch reader can mistake part of the path for a timestamp.
+/// Raw file names, including non-UTF-8 bytes. A tab ends labels containing
+/// spaces. Controls and a leading quote require C quoting.
 pub fn format_unified_raw(a: [u8], b: [u8], label_a: [u8], label_b: [u8], context: u64) -> std.bytes.Bytes {
     let margin = context_gap(context)
     let w = if a.len == b.len {

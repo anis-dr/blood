@@ -45,7 +45,7 @@ priv fn same_syntax(src: str, ts: [blood.SourceToken], index: [TokenBlock], a: b
         }
         if j >= next.len { return false }
         let t = next[j]
-        if ts[i].kind != t.kind || src[ts[i].span.lo.to_u64()..ts[i].span.hi.to_u64()] != out[t.span.lo.to_u64()..t.span.hi.to_u64()] { return false }
+        if ts[i].kind != t.kind || ts[i].angles != t.angles || src[ts[i].span.lo.to_u64()..ts[i].span.hi.to_u64()] != out[t.span.lo.to_u64()..t.span.hi.to_u64()] { return false }
         mapped.push(t.span)
         j += 1
         if changed {

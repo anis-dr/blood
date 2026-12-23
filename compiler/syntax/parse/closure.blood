@@ -590,7 +590,7 @@ pub fn parse_expr_type_args(mut c: ParseCursor, mut tree: Surface) -> Vec<Surfac
         args.push(parse_type(mut c, mut tree)?);
         let comma = eat_punct(mut c, Punct.Comma)
         if type_close_follows(c) { type_gt(mut c)?; break };
-        if !comma && !peek_newline(c) { fail parse_gap(peek_lo(c), "expected type argument separator or >") };
+        if !comma && !newline_separator(mut c) { fail parse_gap(peek_lo(c), "expected type argument separator or >") };
         continue
     };
     args

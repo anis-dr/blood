@@ -17,34 +17,25 @@ pub fn format_data(src: str) -> str fails { blood.Rejected } {
 }
 
 priv fn parse_source(src: str, data: bool) -> (blood.Surface, Vec<blood.SourceToken>) fails { blood.Rejected } {
-    if !data {
-        let (tree, tokens) = blood.parse_with_tokens(src)?
-        // The parser can consume only the first byte of >= as a type
-        // terminator. Expose its two logical tokens to both layout and
-        // verification. A comparison has no type ending between the bytes.
-        let split = Set.new<u32>()
-        for ty in tree.types {
-            let at = ty.span.hi.to_u64()
-            if at > 0 && at < src.len() && src.byte(at - 1) == '>' && src.byte(at) == '=' {
-                let _ = split.insert(ty.span.hi)
+    let (tree, tokens) = if data { blood.parse_data_with_tokens(src)? } else { blood.parse_with_tokens(src)? }
+    // Split only where the parser consumed an angle inside >= or >>.
+    // Keep both bytes adjacent in flat nested types, but let each owner
+    // place its own comma and closing angle when the outer group breaks.
+    let parts: Vec<blood.SourceToken> = []
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        if t.angles > 0 && t.kind is blood.Tok.Punct { p: .Ge | .Shr } {
+            if parts.is_empty() {
+                parts = Vec.with_capacity<blood.SourceToken>(tokens.len() + 1)
+                for j in 0..i { parts.push(tokens[j]) }
             }
-        }
-        if split.is_empty() { return (tree, tokens) }
-        let parts = Vec.with_capacity<blood.SourceToken>(tokens.len() + split.len())
-        for t in tokens {
-            if t.kind is blood.Tok.Punct { p: .Ge } && split.contains(t.span.lo + 1) {
-                let mid = t.span.lo + 1
-                parts.push(blood.SourceToken { kind: .Punct { p: .Gt }, span: blood.TextSpan { lo: t.span.lo, hi: mid }, newline: t.newline })
-                parts.push(blood.SourceToken { kind: .Punct { p: .Assign }, span: blood.TextSpan { lo: mid, hi: t.span.hi }, newline: false })
-            } else { parts.push(t) }
-        }
-        return (tree, parts)
+            let mid = t.span.lo + 1
+            let tail = if t.kind is blood.Tok.Punct { p: .Ge } { blood.Punct.Assign } else { blood.Punct.Gt }
+            parts.push(blood.SourceToken { kind: .Punct { p: .Gt }, span: blood.TextSpan { lo: t.span.lo, hi: mid }, newline: t.newline, separator: t.separator, angles: 1 })
+            parts.push(blood.SourceToken { kind: .Punct { p: tail }, span: blood.TextSpan { lo: mid, hi: t.span.hi }, newline: false, angles: t.angles - 1 })
+        } else if !parts.is_empty() { parts.push(t) }
     }
-    let (tree, _) = blood.parse_data_expr(src)?
-    let ts = blood.parse_lex(src)?
-    let tokens = Vec.with_capacity<blood.SourceToken>(ts.len())
-    for t in ts { tokens.push(blood.SourceToken { kind: t.kind, span: t.span, newline: t.newline }) }
-    (tree, tokens)
+    if parts.is_empty() { (tree, tokens) } else { (tree, parts) }
 }
 
 priv struct SourceLayout {
@@ -64,13 +55,21 @@ priv fn push_source(mut out: SourceLayout, depth: u64, text: str) fails { blood.
 
 priv fn format_bounded(src: str, limit: u64, data: bool) -> str fails { blood.Rejected } {
     if src.len() > limit { fail blood.parse_gap(0, "source exceeds format byte limit") }
+    let (tree, ts) = parse_source(src, data)?
+    format_parsed(src, limit, data, move tree, move ts, .None)?
+}
+
+priv fn format_parsed(src: str, limit: u64, data: bool, move tree: blood.Surface, move ts: Vec<blood.SourceToken>, selection: Option<ItemSelection>) -> str fails { blood.Rejected } {
     let current = src.clone()
-    let (tree, ts) = parse_source(current, data)?
+    let eol = if src.contains("\r\n") { "\r\n" } else if src.contains("\r") && !src.contains("\n") { "\r" } else { "\n" }
     // An inserted separator can push an enclosing expression over the
     // margin. Only publish a fixed point, with a bounded amount of work.
     for pass in 0..5 {
         let index = token_index(ts)
-        let out = render_source(current, ts, tree, index, limit)?
+        let out = match selection {
+            .Some(items) => render_items(current, tree, index, items, limit, eol)?
+            .None => render_source(current, ts, tree, index, limit, eol)?
+        }
         if out.text == current { return out.text }
         let (after, next) = parse_source(out.text, data)?
         if !same_syntax(current, ts, index, tree, out.text, next, out.commas, after) {
@@ -83,13 +82,12 @@ priv fn format_bounded(src: str, limit: u64, data: bool) -> str fails { blood.Re
     fail blood.parse_gap(0, "source layout did not stabilize")
 }
 
-priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64) -> SourceLayout fails { blood.Rejected } {
+priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
     let (plan, groups) = layout_groups(src, index, ts, tree)
     let out = SourceLayout { text: std.text.with_capacity(src.len()), limit }
     let first = blood.lex_script_start(src)
     let prev = first
     out.text.push(src[0..first])
-    let eol = if src.contains("\r\n") { "\r\n" } else if src.contains("\r") && !src.contains("\n") { "\r" } else { "\n" }
     let depth = 0u64
     let active: Vec<LayoutGroup> = []
     let hanging: Vec<(u64, u64)> = []
@@ -147,17 +145,15 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
                 if group.expanded { depth -= 1 }
             }
         }
-        // The flat prefix already includes any space before this token.
-        let columns = plan[i].flat - (if i == 0 { 0 } else { plan[i - 1].flat })
+        let columns = plan[i].width.to_u64()
         if line || plan[i].line {
             if !line { push_source(mut out, 0, eol)? }
             if hang { hanging.push((end, depth)) }
             out.column = (depth + hanging.len()) * 2 + columns
-            if plan[i].space { out.column -= 1 }
             push_source(mut out, depth + hanging.len(), src[lo..hi])?
         } else {
             out.column += columns
-            if plan[i].space { push_source(mut out, 0, " ")? }
+            if plan[i].space { out.column += 1; push_source(mut out, 0, " ")? }
             push_source(mut out, 0, src[lo..hi])?
         }
         if plan[i].multiline {

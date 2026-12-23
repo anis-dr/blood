@@ -1562,6 +1562,10 @@ test "push_title quotes labels with line breaks so header-like names round trip"
     assert patch_is(p_cr, "--- \"a\\r--- b\"\n+++ \"b\\r\\n\\\"q\\\\s\\\"\\t\\000\\a\\b\\v\\f\\177\"\n@@ -2 +2 @@\n-two\n+TWO\n")
     assert applied_is(base, p_cr, want)
 
+    let space = format_unified(base, want, "a/a b.blood", "b/a \"λ\".blood", 0)
+    assert patch_is(space, "--- a/a b.blood\t\n+++ b/a \"λ\".blood\t\n@@ -2 +2 @@\n-two\n+TWO\n")
+    assert applied_is(base, space, want)
+
     let tab = format_unified(base, want, "a/a\tb.blood", "b/a\tb.blood", 0)
     assert patch_is(tab, "--- \"a/a\\tb.blood\"\n+++ \"b/a\\tb.blood\"\n@@ -2 +2 @@\n-two\n+TWO\n")
     assert applied_is(base, tab, want)

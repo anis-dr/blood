@@ -75,3 +75,22 @@ test "format ranges own indentation and separate glued neighbors without consumi
         }
     }
 }
+
+test "range formatting verifies comma edits against the entire unsaved file" {
+    let uri = "file:///w/a.blood"
+    let enc = PositionEncoding.Utf16
+    let selection = Range { start: Position { line: 2, character: 1 }, end: Position { line: 2, character: 4 } }
+    let prefix = "fn a(){choose(1,2)}\r\n/// 🩸\r\n"
+    let suffix = " // keep\r\nfn c(){3}"
+    let src = "${prefix}fn b(){run(a,b,);R{a:1,b:2,c:3}}$suffix"
+    let doc = OpenDoc { uri: uri.clone(), language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
+    let edits = formatting_edits(doc, enc, .Some(selection))
+    assert edits.len() == 1
+    let edit = edits[0]
+    let after = apply_ranged_change(src, doc.index, edit.range, edit.new_text, enc)?
+    assert after == "${prefix}fn b() {\r\n  run(a, b);\r\n  R {\r\n    a: 1,\r\n    b: 2,\r\n    c: 3,\r\n  }\r\n}$suffix"
+    for text in [after.clone(), "$src\nfn broken("] {
+        let other = OpenDoc { uri: uri.clone(), language_id: "blood", version: 2, text: text.clone(), index: LineIndex.build(text) }
+        assert formatting_edits(other, enc, .Some(selection)).is_empty()
+    }
+}

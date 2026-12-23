@@ -1,0 +1,68 @@
+namespace blood.print
+
+@derive(Copy)
+priv struct ItemSelection {
+    priv first: u64
+    priv last: u64
+    priv start: u64
+    priv suffix: u64
+    priv leading: bool
+    priv trailing: bool
+}
+
+/// Expand a byte range to complete top-level declarations, including their
+/// indentation and a missing separator at either edge. Leave comments outside
+/// those declarations in the original buffer.
+pub fn format_items(src: str, lo: u64, hi: u64) -> Option<(blood.TextSpan, str)> fails { blood.Rejected } {
+    if src.len() > FORMAT_MAX_BYTES { fail blood.parse_gap(0, "source exceeds format byte limit") }
+    if hi < lo || hi > src.len() { return .None }
+    let (tree, ts) = parse_source(src, false)?
+    let first = tree.items.len()
+    let last = 0u64
+    for i in 0..tree.items.len() {
+        let span = tree.items[i].span
+        let at = item_indent(src, span.lo.to_u64())
+        if span.hi.to_u64() <= lo || (at >= hi && (hi > lo || at > lo)) { continue }
+        if first > i { first = i }
+        last = i
+    }
+    if first >= tree.items.len() { return .None }
+    let start = item_indent(src, tree.items[first].span.lo.to_u64())
+    let end = tree.items[last].span.hi.to_u64()
+    let leading = start > blood.lex_script_start(src) && src.byte(start - 1) != '\n' && src.byte(start - 1) != '\r'
+    let next = end
+    while next < src.len() && (src.byte(next) == ' ' || src.byte(next) == '\t') { next += 1 }
+    let trailing = next == src.len() || (last + 1 < tree.items.len() && next == tree.items[last + 1].span.lo.to_u64())
+    if trailing { end = next }
+    let suffix = src.len() - end
+    let items = ItemSelection { first, last, start, suffix, leading, trailing }
+    let text = format_parsed(src, FORMAT_MAX_BYTES, false, move tree, move ts, .Some(items))?
+    if text == src { return .None }
+    .Some((blood.TextSpan { lo: start.to_u32(), hi: end.to_u32() }, text[start..text.len() - suffix].clone()))
+}
+
+/// Render only the selected declarations. Translate their comma edits to
+/// document token indices so the ordinary whole-file syntax and stability
+/// checks cover the splice and its neighbors on every pass.
+priv fn render_items(src: str, tree: blood.Surface, index: [TokenBlock], items: ItemSelection, limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
+    let lo = tree.items[items.first].span.lo
+    let hi = tree.items[items.last].span.hi
+    let body = src[lo.to_u64()..hi.to_u64()]
+    let (part, tokens) = parse_source(body, false)?
+    let out = render_source(body, tokens, part, token_index(tokens), limit, eol)?
+    let base = token_at(index, lo).to_u32()
+    for comma in mut out.commas { comma.at += base }
+    let end = if items.trailing { out.text.len() } else { out.text.len() - eol.len() }
+    let text = std.mem.take(mut out.text)
+    push_source(mut out, 0, src[0..items.start])?
+    if items.leading { push_source(mut out, 0, eol)? }
+    push_source(mut out, 0, text[0..end])?
+    push_source(mut out, 0, src[src.len() - items.suffix..src.len()])?
+    out
+}
+
+priv fn item_indent(text: str, offset: u64) -> u64 {
+    let at = offset
+    while at > 0 && (text.byte(at - 1) == ' ' || text.byte(at - 1) == '\t') { at -= 1 }
+    at
+}

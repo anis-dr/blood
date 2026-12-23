@@ -112,7 +112,7 @@ priv fn expr_args(mut c: ParseCursor, mut tree: Surface) -> Vec<SurfaceArg> fail
         if expr_label_follows(c) { break }
         args.push(expr_arg_positional(mut c, mut tree)?);
         if peek_kind(c) is Tok.Punct { p: Punct.RParen } { skip_token(mut c); return args }
-        if !(if peek_kind(c) is Tok.Punct { p: Punct.Comma } { skip_token(mut c); true } else { false }) && !peek_newline(c) { fail parse_gap(peek_lo(c), "expected comma or closing parenthesis") }
+        if !(if peek_kind(c) is Tok.Punct { p: Punct.Comma } { skip_token(mut c); true } else { false }) && !newline_separator(mut c) { fail parse_gap(peek_lo(c), "expected comma or closing parenthesis") }
         continue
     };
     expr_args_labeled(mut c, mut tree, move args)?
@@ -152,7 +152,7 @@ priv fn expr_args_labeled(mut c: ParseCursor, mut tree: Surface, move args: Vec<
         expect_punct(mut c, Punct.Colon)?;
         labels.push(SurfaceExprField { name, value: parse_expr(mut c, mut tree)? });
         if peek_kind(c) is Tok.Punct { p: Punct.RParen } { skip_token(mut c); break }
-        if !(if peek_kind(c) is Tok.Punct { p: Punct.Comma } { skip_token(mut c); true } else { false }) && !peek_newline(c) { fail parse_gap(peek_lo(c), "expected comma or closing parenthesis") }
+        if !(if peek_kind(c) is Tok.Punct { p: Punct.Comma } { skip_token(mut c); true } else { false }) && !newline_separator(mut c) { fail parse_gap(peek_lo(c), "expected comma or closing parenthesis") }
         continue
     };
     let at = parsed_span(c, label_lo);

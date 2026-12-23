@@ -296,3 +296,100 @@ test "format keeps multiline effect rows indented and joins short header breaks"
         "fn f() -> u64\n  needs { F }\n  fails { E }\n{\n  1\n}")?
     assert_format("fn f\n(x:\nu64)\n->\nu64\n{x}", "fn f(x: u64) -> u64 {\n  x\n}")?
 }
+
+test "format converges at every legal equivalent token gap" {
+    let checked = 0u64
+    for src in [
+        "pub fn f(a: u64, b: u64) { let x: u64 = a; if x { b } }",
+        "fn X.m<T: A + B>(x: T) { while !x { run(mut x) }; for y in xs { assert y } }",
+        "fn f() { match x { E.A { a: b } if b is .Some => 1, _ => x } }",
+        "fn f() { let x: simd<u8, 32> = y; [x, x] }",
+        "fn f() { let .Some(x) = y else { return }; try { a.b() } catch { e => x } }",
+        "fn f() { [i for i in 0..10 if i > 1] }",
+        "namespace a.b\nimpl A for X { fn f() { scope { apply(|x| x + 1) } } }"
+    ] {
+        let want = format_source(src)?
+        let (tree, ts) = parse_source(src, false)?
+        let index = token_index(ts)
+        for i in 1..ts.len() - 1 {
+            // An extra newline at an existing break requests a blank paragraph.
+            if ts[i].newline { continue }
+            let at = ts[i].span.lo.to_u64()
+            let other = "${src[0..at]}\n${src[at..src.len()]}"
+            let (after, next) = parse_source(other, false) ?? continue
+            if !same_syntax(src, ts, index, tree, other, next, [], after) { continue }
+            if format_source(other)? != want { fail blood.parse_gap(at.to_u32(), "different layout for $other") }
+            checked += 1
+        }
+    }
+    assert checked > 100
+    assert_format("fn f(){let x:simd<u8,\n32>=y\nx>>1}", "fn f() {\n  let x: simd<u8, 32> = y\n  x >> 1\n}")?
+    assert_format("fn f(){apply(|x|\n// why\nx+1)}", "fn f() {\n  apply(\n    |x|\n      // why\n      x + 1\n  )\n}")?
+}
+
+test "format grouped expressions, alternatives and indexed receivers at their own depth" {
+    let a = std.text.repeat("a", 25)
+    let v = "A$a"
+    for pair in [
+        ("match x { (.$v | .$v | .$v | .$v) => 1 }", "| .$v"),
+        ("(fetch().$a().$a().$a())", ".$a()"),
+        ("(x.$a.$a.$a.$a)", ".$a"),
+        ("($a ?? $a ?? $a ?? $a)", "?? $a"),
+        ("$a[0].$a($a)", ".$a("),
+        ("$a[1..2].$a($a)", ".$a("),
+        ("$a$a is .$v$v", ".$v$v")
+    ] {
+        let out = format_source("fn f(){${pair.0}}")?
+        assert out.contains("\n    ${pair.1}") || out.contains("\n      ${pair.1}") || out.contains("\n        ${pair.1}")
+        for line in out.lines() { assert line.len() <= 80 }
+        assert format_source(out)? == out
+    }
+    assert_format("fn f(){run(a,b,) { x => x }}", "fn f() {\n  run(a, b) { x => x }\n}")?
+    assert_format("fn f(){run(a,b,) |x:u64| use_it(x)}", "fn f() {\n  run(a, b) |x: u64| use_it(x)\n}")?
+    let out = format_source("fn f(x:Container<FirstVeryLongTypeArgumentHere,Inner<SecondVeryLongTypeArgumentHere>>){x}")?
+    assert out.contains("Inner<SecondVeryLongTypeArgumentHere>,\n  >,")
+}
+
+test "format fits inserted and omitted punctuation on the first render" {
+    let name = std.text.repeat("a", 64)
+    for src in [
+        "fn f(){m.structs.push(compiler.BirStructDef { def: 8, fields: [], field_ranges: [] })}",
+        "fn f(){outer(inner($name),)}",
+        "fn f(){outer(inner($name$name,b),)}"
+    ] {
+        let (tree, ts) = parse_source(src, false)?
+        let out = render_source(src, ts, tree, token_index(ts), FORMAT_MAX_BYTES, "\n")?
+        assert out.text == format_source(src)?
+        assert format_source(out.text)? == out.text
+    }
+    assert format_source("fn f(){outer(inner($name),)}")? == format_source("fn f(){outer(inner($name))}")?
+}
+
+test "format reserves outer punctuation at the margin with and without input commas" {
+    let long = std.text.repeat("x", 66)
+    let short = std.text.repeat("x", 55)
+    let ty = std.text.repeat("x", 50)
+    let edge = std.text.repeat("x", 65)
+    for src in [
+        "pub fn f(x: Outer<FirstVeryLongTypeArgumentHere, Inner<SecondVeryLongTypeArgumentHere>>) -> u64 { 2 }",
+        "fn f(x: Outer<Abc, Inner<$ty>>) {}",
+        "fn f(){outer(a, inner(x, $long))}",
+        "fn f(){outer(a, inner(x, $long),)}",
+        "fn f(){outer(inner($edge),)}",
+        "fn f(){let x=foo(a,b,$short).bar[0]}"
+    ] {
+        let out = format_source(src)?
+        for line in out.lines() { assert line.len() <= 80 }
+        assert format_source(out)? == out
+    }
+}
+
+test "format separates closure bodies, concurrent arms and member attributes" {
+    assert_format("fn f(){run(a) {\nlet v=1\nv\n}}", "fn f() {\n  run(a) {\n    let v = 1\n    v\n  }\n}")?
+    for name in ["all", "race", "race_ok"] {
+        assert_format("fn f(){$name { a(), b(), }}", "fn f() {\n  $name {\n    a(),\n    b(),\n  }\n}")?
+        assert_format("fn f(){$name { a(), b() }}", "fn f() {\n  $name { a(), b() }\n}")?
+    }
+    assert_format("enum E{@cli.Command A{@cli.Flag a:u8,b:u8,c:u8}}",
+        "enum E {\n  @cli.Command\n  A {\n    @cli.Flag\n    a: u8,\n    b: u8,\n    c: u8,\n  },\n}")?
+}

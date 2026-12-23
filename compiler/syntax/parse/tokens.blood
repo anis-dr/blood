@@ -218,6 +218,15 @@ pub fn parse_missing_close(c: ParseCursor, want: Punct) -> Rejected {
     expect_fail(c, Tokens.spelling(want))
 }
 
+/// Record a separator only where the grammar consumes it. Lookahead
+/// such as deciding whether a call suffix follows must stay read-only.
+@inline
+priv fn newline_separator(mut c: ParseCursor) -> bool {
+    if !peek_newline(c) { return false }
+    c.tokens[c.pos].separator = true
+    true
+}
+
 /// Require a comma, newline or closing delimiter, preserving the caller's expectation. When a
 /// comma-separated `[...]` list or pattern hits an outer stop (including `=>` across a newline)
 /// with no matching `]` ahead, blame the unclosed `[` opener directly.
@@ -228,7 +237,7 @@ pub fn parse_sep(mut c: ParseCursor, close: Punct, what: str) fails { Rejected }
             fail parse_gap_code(open.lo, Code.UnclosedDelimiter, "unclosed delimiter (missing `]` before ${parse_found(c)})")
         }
     }
-    if !eat_punct(mut c, Punct.Comma) && !at_punct(c, close) && !peek_newline(c) {
+    if !eat_punct(mut c, Punct.Comma) && !at_punct(c, close) && !newline_separator(mut c) {
         if close is Punct.RBracket && bracket_stop_ahead(c) {
             if parse_owed_open(c, Punct.RBracket) is .Some(open) && !parse_closed_ahead(c, open) {
                 fail parse_gap_code(open.lo, Code.UnclosedDelimiter, "unclosed delimiter (missing `]` before ${parse_found(c)})")

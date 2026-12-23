@@ -70,3 +70,20 @@ test "fmt validates raw path components before normalizing in every mode" {
         assert exec_fmt(["$root/sub/.."], .DryRun, false).1 == 1
     }
 }
+
+test "fmt emits portable patch labels or refuses ambiguous paths" {
+    provide { std.sys.Host, std.os.Libc } {
+        let (text, code) = fmt_text("a b.blood", "fn f(){1}", .DryRun, true)
+        assert code == 1 && text.starts_with("--- a/a b.blood\t\n+++ b/a b.blood\t\n")
+        for bad in ["a\tb.blood", "a\n--- a/f", "a\rb.blood", "a\x7fb.blood"] {
+            let (message, status) = exec_fmt([bad.clone()], .DryRun, true)
+            assert status == 2 && message.contains("control characters") && !message.contains("---")
+        }
+        if !(std.path.host_flavor() is .Windows) {
+            let bad = "a\\b.blood"
+            assert exec_fmt([bad.clone()], .DryRun, false).0.contains("backslash")
+            assert exec_fmt([bad.clone()], .DryRun, true).0.contains("backslash")
+            assert exec_fmt([bad.clone()], .Commit, false).0.contains("backslash")
+        }
+    }
+}

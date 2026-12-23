@@ -30,7 +30,9 @@ priv fn exec_fmt(paths: [str], apply: Apply, patch: bool) -> (str, u8) needs { s
         let path = pending[i].clone()
         i += 1
         let (message, status) = fmt_path(cwd, path, i <= paths.len, mut pending, mut seen, apply, patch)
-        output.push(message)
+        // Never mix patches and diagnostics in a failed batch.
+        if patch && status == 2 && code != 2 { output = "" }
+        if !patch || code != 2 || status == 2 { output.push(message) }
         if status > code { code = status }
     }
     (output, code)
@@ -41,6 +43,13 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     // Validate every directory component before lexical normalization can
     // erase it. In particular file/.., missing/.. and file/ are not paths
     // to a directory, even when the normalized spelling names one.
+    // The checked Unix writer rejects backslashes in path components.
+    if !(flavor is .Windows) && raw.contains("\\") { return ("fmt: unsupported backslash in path\n", 2) }
+    if patch {
+        for i in 0..raw.len() {
+            if raw.byte(i) < ' ' || raw.byte(i) == 127 { return ("fmt: --diff cannot represent control characters in paths\n", 2) }
+        }
+    }
     if explicit {
         for i in 1..raw.len() {
             if !std.path.is_sep_in(flavor, raw.byte(i)) || std.path.is_sep_in(flavor, raw.byte(i - 1)) { continue }

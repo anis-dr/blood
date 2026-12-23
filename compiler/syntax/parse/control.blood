@@ -307,7 +307,7 @@ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> Surfa
         let at = peek_lo(c)
         if quote_list_splice_follows(c) {
             let id = parse_quote_list_splice(mut c, mut tree)?
-            if !eat_punct(mut c, Punct.Semi) && !peek_newline(c) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) };
+            if !eat_punct(mut c, Punct.Semi) && !newline_separator(mut c) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) };
             stmts.push(id);
             prev_stmt = BlockPrevStmt.None
             continue
@@ -317,7 +317,7 @@ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> Surfa
             let action = parse_expr(mut c, mut tree)?
             c.binds.push(BlockPrefix { stmts, lo: at, head: LetHead.Defer { kind }, ty: Option.None, value: action });
             stmts = Vec.new();
-            if !eat_punct(mut c, Punct.Semi) && !peek_newline(c) && !at_punct(c, Punct.RBrace) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) }
+            if !eat_punct(mut c, Punct.Semi) && !newline_separator(mut c) && !at_punct(c, Punct.RBrace) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) }
             // Intentional opt-out: `defer`/`errdefer` cleanup prefixes do not prompt subtraction.
             prev_stmt = BlockPrevStmt.None
             continue
@@ -363,7 +363,7 @@ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> Surfa
             c.binds.push(BlockPrefix { stmts, lo: at, head, ty, value });
             stmts = Vec.new();
             let semi = eat_punct(mut c, Punct.Semi)
-            if !semi && !peek_newline(c) && !at_punct(c, Punct.RBrace) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) }
+            if !semi && !newline_separator(mut c) && !at_punct(c, Punct.RBrace) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) }
             prev_stmt = if semi || has_else { BlockPrevStmt.None } else { block_prev_stmt(c, tree, value) }
         } else {
             let drop_kind = if at_punct(c, Punct.Minus) && peek_newline(c) {
@@ -377,7 +377,7 @@ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> Surfa
             let id = parse_expr(mut c,mut tree)?
             let semi = if peek_kind(c) is Tok.Punct { p: Punct.Semi } { skip_token(mut c); true } else { false }
             if peek_kind(c) is Tok.Punct { p: Punct.RBrace } { tail = Option.Some(id); break }
-            if !semi && !peek_newline(c) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) }
+            if !semi && !newline_separator(mut c) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) }
             if !(peek_kind(c) is Tok.End) {
                 match drop_kind {
                     BlockPrevStmt.None => (),
