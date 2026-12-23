@@ -44,7 +44,7 @@ priv fn layout_space(ts: [blood.SourceToken], nodes: [DocToken], i: u64) -> bool
     true
 }
 
-/// Both the fit calculation and the renderer must use the side that
+/// Measurement and layout must use the side that
 /// already breaks. In particular, an inline comment after && keeps the
 /// operator and the comment on the left. A fixed gap with no newline
 /// after a comparison forbids inserting one there.

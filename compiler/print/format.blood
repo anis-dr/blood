@@ -58,7 +58,7 @@ priv struct SourceLayout {
 }
 
 priv fn push_source(mut out: SourceLayout, depth: u64, text: str) fails { blood.Rejected } {
-    if depth * STYLE.indent.len() + text.len() > out.limit - out.text.len() {
+    if indent_width(depth) + text.len() > out.limit - out.text.len() {
         fail blood.parse_gap(0, "formatted source exceeds byte limit")
     }
     for i in 0..depth { out.text.push(STYLE.indent) }

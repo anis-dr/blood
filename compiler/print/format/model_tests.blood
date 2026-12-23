@@ -65,7 +65,7 @@ priv fn transition(model: StackModel, s: StackState, action: StackAction) -> Sta
             let result = choose_gap(input, requested, true, .Tight)
             let line = match rule { .Hard => true, .Forbidden => false, .Soft => requested }
             let columns = if result is .Line { indent_width(depth) } else { 1u64 }
-            mismatch = columns != (if line { 2 * indentation(expected) } else { 1u64 })
+            mismatch = columns != (if line { 4 * indentation(expected) } else { 1u64 })
         }
     }
     if stack.len() != expected.len() || depth != indentation(expected) { mismatch = true }

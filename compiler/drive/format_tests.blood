@@ -10,7 +10,7 @@ test "eval-dx: fmt checks without writing, commits once and refuses invalid sour
         assert fmt_paths([path.clone()], .Check).1 == 1
         assert std.sys.Fs.read_text(path)? == src
         assert fmt_paths([path.clone()], .Write).1 == 0
-        assert std.sys.Fs.read_text(path)? == "fn f(a: u64) {\n  call(a, 2)\n}\n"
+        assert std.sys.Fs.read_text(path)? == "fn f(a: u64) {\n    call(a, 2)\n}\n"
         assert fmt_paths([path.clone()], .Check).1 == 0
         assert fmt_paths([path.clone()], .Write) == ("", 0u8)
         let invalid = "fn f() {\nx"
@@ -39,7 +39,7 @@ test "fmt walks paths once including build sources and validates manifests witho
         let seen = Set.new<str>()
         assert fmt_path("$root/target", file, true, mut pending, mut seen, .Diff).1 == 2
         let (patch, code) = fmt_text(.Some("build/a file.blood"), "fn f(){1}", .Diff)
-        assert code == 1 && patch.contains("@@") && patch.contains("+  1")
+        assert code == 1 && patch.contains("@@") && patch.contains("+    1")
         assert std.sys.Fs.read_text(file)? == "fn f(){1}"
         assert fmt_paths([root.clone()], .Write).1 == 0
         assert fmt_paths([root.clone()], .Check).1 == 0

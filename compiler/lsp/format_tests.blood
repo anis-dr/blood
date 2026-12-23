@@ -23,7 +23,7 @@ test "lsp formatting uses unsaved text and the original UTF-16 or UTF-8 range" {
         let edits = request_edits(mut s)?
         assert edits.len() == 1
         assert edits[0].new_text == blood.drive_core.format_file("a.blood", src)?
-        assert edits[0].new_text == "fn f() {\r\n  call(1, 2)\r\n} // 🩸\r\n"
+        assert edits[0].new_text == "fn f() {\r\n    call(1, 2)\r\n} // 🩸\r\n"
         assert edits[0].range.start == Position { line: 0, character: 0 }
         assert edits[0].range.end == Position { line: 2, character: if enc == "utf-16" { 8 } else { 10 } }
         assert s.docs.get_text_cloned(uri) == .Some(src)
@@ -49,7 +49,7 @@ test "range formatting edits only the selected declaration and handles empty ite
     let _ = lsp_fold_step(mut s, lsp_fold_change_full(uri, version, src))
     let reply = std.json.decode<RpcResponse>(lsp_fold_step(mut s, request)[0])?
     let edits = std.json.decode<Vec<TextEdit>>(reply.result)?
-    assert edits.len() == 1 && edits[0].new_text == "fn a() {\r\n  1\r\n}\r\n"
+    assert edits.len() == 1 && edits[0].new_text == "fn a() {\r\n    1\r\n}\r\n"
     assert edits[0].range.end == Position { line: 0, character: 9 }
     assert s.docs.get_text_cloned(uri) == .Some(src)
 }
@@ -57,10 +57,10 @@ test "range formatting edits only the selected declaration and handles empty ite
 test "format ranges own indentation and separate glued neighbors without consuming comments" {
     for enc in [PositionEncoding.Utf8, PositionEncoding.Utf16] {
         for sample in [
-            ("a.blood", "    fn a(){1}", 5u64, "fn a() {\n  1\n}\n"),
-            ("a.blood", "fn a(){1}fn b(){2}", 10u64, "fn a(){1}\n\nfn b() {\n  2\n}\n"),
-            ("a.blood", "fn a(){1}fn b(){2}", 1u64, "fn a() {\n  1\n}\n\nfn b(){2}"),
-            ("a.blood", "// 🩸\r\n  fn a(){1} // keep\r\nfn b(){2}", 12u64, "// 🩸\r\nfn a() {\r\n  1\r\n} // keep\r\nfn b(){2}"),
+            ("a.blood", "    fn a(){1}", 5u64, "fn a() {\n    1\n}\n"),
+            ("a.blood", "fn a(){1}fn b(){2}", 10u64, "fn a(){1}\n\nfn b() {\n    2\n}\n"),
+            ("a.blood", "fn a(){1}fn b(){2}", 1u64, "fn a() {\n    1\n}\n\nfn b(){2}"),
+            ("a.blood", "// 🩸\r\n  fn a(){1} // keep\r\nfn b(){2}", 12u64, "// 🩸\r\nfn a() {\r\n    1\r\n} // keep\r\nfn b(){2}"),
             ("package.blood", "Package{name:\"app\"}", 3u64, "Package { name: \"app\" }\n"),
             ("workspace.blood", "Workspace{members:[]}", 2u64, "Workspace { members: [] }\n")
         ] {
@@ -88,7 +88,7 @@ test "range formatting verifies comma edits against the entire unsaved file" {
     assert edits.len() == 1
     let edit = edits[0]
     let after = apply_ranged_change(src, doc.index, edit.range, edit.new_text, enc)?
-    assert after == "fn a(){choose(1,2)}\r\n\r\n/// 🩸\r\nfn b() {\r\n  run(a, b);\r\n  R { a: 1, b: 2, c: 3 }\r\n}$suffix"
+    assert after == "fn a(){choose(1,2)}\r\n\r\n/// 🩸\r\nfn b() {\r\n    run(a, b);\r\n    R { a: 1, b: 2, c: 3 }\r\n}$suffix"
     for text in [after.clone(), "$src\nfn broken("] {
         let other = OpenDoc { uri: uri.clone(), language_id: "blood", version: 2, text: text.clone(), index: LineIndex.build(text) }
         assert formatting_edits(other, enc, .Some(selection), formatting_path(other.uri)).is_empty()
@@ -116,13 +116,13 @@ test "whole and range formatting respect parser decisions in unsaved expressions
 }
 
 test "formatting uses the same record margin for whole documents and ranges" {
-    for n in [51u64, 52u64] {
+    for n in [49u64, 50u64] {
         let name = std.text.repeat("x", n)
         let src = "fn f(){Point{x:1,y:2,z:$name,}.z}"
         let doc = OpenDoc { uri: "file:///w/a.blood", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
         let pos = Position { line: 0, character: 10 }
         let want = blood.drive_core.format_file("a.blood", src)?
-        assert want.contains("Point {\n") == (n == 52)
+        assert want.contains("Point {\n") == (n == 50)
         for selection in [Option<Range>.None, Option<Range>.Some(Range { start: pos, end: pos })] {
             let edits = formatting_edits(doc, .Utf16, selection, formatting_path(doc.uri))
             assert edits.len() == 1
@@ -133,7 +133,7 @@ test "formatting uses the same record margin for whole documents and ranges" {
 
 test "format ranges include attached docs and respect skipped declarations" {
     let src = "fn other( ){}\n///Hello\nfn next( ){1}\nfn end( ){0}\n"
-    let want = "fn other( ){}\n\n/// Hello\nfn next() {\n  1\n}\n\nfn end( ){0}\n"
+    let want = "fn other( ){}\n\n/// Hello\nfn next() {\n    1\n}\n\nfn end( ){0}\n"
     let enc = PositionEncoding.Utf16
     for lines in [(1u64, 1u64), (1u64, 2u64), (2u64, 2u64)] {
         let start = Position { line: lines.0.to_u32(), character: 0 }
@@ -158,7 +158,7 @@ test "format ranges clamp columns at line ends but reject invalid boundaries" {
                 let edits = formatting_edits(doc, enc, .Some(lsp_test_range(2, 0, 2, column)), .Some("a.blood"))
                 assert edits.len() == 1
                 assert edits[0].range == lsp_test_range(2, 0, 2, 15)
-                assert edits[0].new_text == "fn b() {${eol}  let y = 2${eol}}"
+                assert edits[0].new_text == "fn b() {${eol}    let y = 2${eol}}"
             }
             for invalid in [lsp_test_range(2, 20, 2, 19), lsp_test_range(2, 0, 4, 0), lsp_test_range(1, 4, 2, 5), lsp_test_range(2, 1, 1, 0)] {
                 assert formatting_edits(doc, enc, .Some(invalid), .Some("a.blood")).is_empty()
@@ -174,7 +174,7 @@ test "range formatting separates a declaration from its own namespace" {
         let doc = OpenDoc { uri: "file:///w/a.blood", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
         let edits = formatting_edits(doc, .Utf16, .Some(lsp_test_range(3, 0, 3, 1)), .Some("a.blood"))
         assert edits.len() == 1
-        assert apply_ranged_change(src, doc.index, edits[0].range, edits[0].new_text, .Utf16)? == "$prefix\n${docs}fn g() {\n  2\n}\n"
+        assert apply_ranged_change(src, doc.index, edits[0].range, edits[0].new_text, .Utf16)? == "$prefix\n${docs}fn g() {\n    2\n}\n"
     }
 }
 

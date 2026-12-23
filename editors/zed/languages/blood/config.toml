@@ -2,7 +2,7 @@ name = "Blood"
 grammar = "blood"
 path_suffixes = ["blood"]
 line_comments = ["// ", "/// "]
-tab_size = 2
+tab_size = 4
 
 brackets = [
   { start = "(", end = ")", close = true, newline = true },

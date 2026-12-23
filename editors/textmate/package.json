@@ -30,7 +30,7 @@
   "activationEvents": ["onLanguage:blood"],
   "contributes": {
     "configurationDefaults": {
-      "[blood]": { "editor.tabSize": 2, "editor.insertSpaces": true }
+      "[blood]": { "editor.tabSize": 4, "editor.insertSpaces": true }
     },
     "languages": [
       {

@@ -5,7 +5,7 @@ namespace blood.print
 test "format work counts" {
     provide { std.sys.Host } {
         let out = format_document("fn f(){g(1,2)}", false, .Source)?
-        assert out.text == "fn f() {\n  g(1, 2)\n}\n"
+        assert out.text == "fn f() {\n    g(1, 2)\n}\n"
         // Thirteen tokens including EOF. Each pass evaluates the
         // function header, parameter list, body and nested call.
         assert out.work.passes == 2 && out.work.visits == 26 && out.work.evaluations == 8

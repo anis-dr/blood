@@ -3,13 +3,13 @@
 ```blood
 namespace hello
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-  std.sys.Stdio.write_out("hello, world\n")?
+    std.sys.Stdio.write_out("hello, world\n")?
 }
 ```
 
 ## Formatting source
 
-`blood fmt src tests/main.blood` updates source files in place. It uses two spaces per level with a soft limit of 80 Unicode display cells. Wide characters and emoji can take two cells, and combining marks share a cell with their base. It keeps at most one blank line between paragraphs. A nonempty file ends in one line break. `blood new` formats its generated sources and manifests before writing them. Comments, strings and significant line breaks can keep a line over the limit.
+`blood fmt src tests/main.blood` updates source files in place. It uses four spaces per level with a soft limit of 80 Unicode display cells. Wide characters and emoji can take two cells, and combining marks share a cell with their base. It keeps at most one blank line between paragraphs. A nonempty file ends in one line break. `blood new` formats its generated sources and manifests before writing them. Comments, strings and significant line breaks can keep a line over the limit.
 
 The formatter fits nested expressions at the column where they start. It keeps line breaks that separate arguments or statements and puts multiple effect clauses on separate lines after an explicit return type. For example, moving `-1` up next to `a` in `apply(a` followed by `-1)` would turn two arguments into subtraction. A trailing comma in `all`, `race` or `race_ok` puts each concurrent arm on its own line. Separate closing angles such as `Box<Box<u8> >` keep a space so they remain two tokens.
 
@@ -18,8 +18,8 @@ The formatter first tries an inline layout. When a value fits on the next line, 
 For example, this assignment needs only one break.
 
 ```blood
-  let manifest =
-    here.package || here.swift || here.gradle || here.cargo || here.python
+    let manifest =
+        here.package || here.swift || here.gradle || here.cargo || here.python
 ```
 
 - A simple value like `if ready { a } else { b }` can stay inline. An `else if` ladder puts each branch body on its own lines.
@@ -49,9 +49,9 @@ This loop says how to fill a list:
 ```blood
 let names: Vec<str> = []
 for entry in entries {
-  if entry.ok {
-    names.push(entry.name.clone())
-  }
+    if entry.ok {
+        names.push(entry.name.clone())
+    }
 }
 ```
 
@@ -98,9 +98,9 @@ This one can't, so nobody has to check:
 
 ```blood
 pub enum Door {
-  Open,
-  Closed,
-  Locked,
+    Open,
+    Closed,
+    Locked,
 }
 ```
 
@@ -283,8 +283,8 @@ Put the builder first, data and options next, and the content callback last. A l
 
 ```blood
 ui.kit.card_toned(mut v, "account", .Elevated, theme) { v =>
-  ui.kit.section_heading(mut v, "title", "Account", theme)
-  v.text("name", name, ui.StyleId.none())
+    ui.kit.section_heading(mut v, "title", "Account", theme)
+    v.text("name", name, ui.StyleId.none())
 }
 ```
 

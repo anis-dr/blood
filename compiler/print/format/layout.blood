@@ -103,8 +103,11 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document, explain
             let assignment = ts[i - 1].kind is blood.Tok.Punct { p: .Assign }
             let next = indent_width(indent)
             let rest = width - (if doc.nodes[i].space { 1u64 } else { 0u64 })
-            if !fits(column, width) {
-                if assignment && fits(next, rest) && flat_value(ts, doc, plan, i, end) {
+            let overflow = !fits(column, width)
+            let can_hang = overflow && fits(next, rest)
+            let flat = assignment && (can_hang || explain) && flat_value(ts, doc, plan, i, end)
+            if overflow {
+                if can_hang && flat {
                     plan[i].before = .Line
                 } else {
                     // If the value needs internal breaks, keep its head beside the binding when possible.
@@ -116,10 +119,10 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document, explain
             if explain && assignment {
                 if plan[i].before is .Line | .Blank {
                     explain_width(mut out.trace, src, lo, "assignment", "break after =", rest, next)
-                } else if !flat_value(ts, doc, plan, i, end) {
+                } else if !flat {
                     decision(mut out.trace, src, lo, "assignment keeps value head (structured or multiline value)")
                 } else {
-                    explain_width(mut out.trace, src, lo, "assignment", if fits(column, width) { "inline" } else { "wrap value" }, width, column)
+                    explain_width(mut out.trace, src, lo, "assignment", if overflow { "wrap value" } else { "inline" }, width, column)
                 }
             }
         }
@@ -214,9 +217,9 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document, explain
         }
         if doc.nodes[i].mate.to_u64() > i {
             out.work.evaluations += 1
-            let layout = layout_group(ts, doc, mut plan, i, column, indent_width(depth + hanging.len() + 1))
-            if explain { explain_group(mut out.trace, src, ts, doc, plan, i, column, layout) }
-            let frame = Frame { kind: .Delimited, end: doc.nodes[i].mate, expanded: !(layout is .Wrapper) }
+            let choice = layout_group(ts, doc, mut plan, i, column, depth + hanging.len())
+            if explain { explain_group(mut out.trace, src, ts, doc.nodes, i, column, choice) }
+            let frame = Frame { kind: .Delimited, end: doc.nodes[i].mate, expanded: !(choice.layout is .Wrapper) }
             if !enter_group(mut active, mut depth, frame) { fail blood.parse_gap(t.span.lo, "crossing delimiter groups") }
         }
         if plan[i].comma is .Append { column += 1 }

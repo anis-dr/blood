@@ -240,25 +240,25 @@ pub fn new_validate_pkg_name(raw: str) -> str fails { NewError } {
 /// Generated `package.blood` content (strictly UTF-8, LF). Model B: no `caps`/`test_caps` ceremony —
 /// the package derives its authority from the `needs {}` graph its code writes.
 pub fn new_package_blood(pkg: str) -> str {
-    "Package {\n  name: \"$pkg\"\n  version: \"0.1.0\"\n  entry: \"$pkg.main\"\n}\n"
+    "Package {\n    name: \"$pkg\"\n    version: \"0.1.0\"\n    entry: \"$pkg.main\"\n}\n"
 }
 
 /// Generated `package.blood` content for a library (`--lib`, strictly UTF-8, LF): omits `entry`
 /// and writes no `caps`/`test_caps` ceremony (Model B).
 pub fn new_lib_package_blood(pkg: str) -> str {
-    "Package {\n  name: \"$pkg\"\n  version: \"0.1.0\"\n}\n"
+    "Package {\n    name: \"$pkg\"\n    version: \"0.1.0\"\n}\n"
 }
 
 /// Generated `workspace.blood` content (strictly UTF-8, LF).
 pub fn new_workspace_blood() -> str {
-    "Workspace {\n  members: []\n}\n"
+    "Workspace {\n    members: []\n}\n"
 }
 
 /// Generated `lib.blood` content for a library (`--lib`, strictly UTF-8, LF): canonical
 /// semicolon-free `namespace` header (shared with `new_main_blood`), pure `pub fn` greeting
 /// (no `Stdio`, no `main`), and one passing `test` block.
 pub fn new_lib_blood(pkg: str) -> str {
-    "namespace $pkg\n\npub fn greet() -> str {\n  \"hello from $pkg\\n\"\n}\n\ntest \"greets\" {\n  assert greet() == \"hello from $pkg\\n\"\n}\n"
+    "namespace $pkg\n\npub fn greet() -> str {\n    \"hello from $pkg\\n\"\n}\n\ntest \"greets\" {\n    assert greet() == \"hello from $pkg\\n\"\n}\n"
 }
 
 /// Generated `main.blood` content (strictly UTF-8, LF): canonical semicolon-free `namespace`
@@ -267,7 +267,7 @@ pub fn new_lib_blood(pkg: str) -> str {
 /// and one passing `test` block. Every public item says `pub`, and the package declares no
 /// `caps`/`test_caps` ceremony.
 pub fn new_main_blood(pkg: str) -> str {
-    "namespace $pkg\n\npub fn greet() -> str {\n  \"hello from $pkg\\n\"\n}\n\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n  std.sys.Stdio.write_out(greet())?\n}\n\ntest \"greets\" {\n  assert greet() == \"hello from $pkg\\n\"\n}\n"
+    "namespace $pkg\n\npub fn greet() -> str {\n    \"hello from $pkg\\n\"\n}\n\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    std.sys.Stdio.write_out(greet())?\n}\n\ntest \"greets\" {\n    assert greet() == \"hello from $pkg\\n\"\n}\n"
 }
 
 /// Generated `.gitignore` content (strictly UTF-8, LF).

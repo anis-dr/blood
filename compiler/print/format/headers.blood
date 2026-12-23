@@ -3,6 +3,9 @@ namespace blood.print
 /// Include the return type in the parameter decision. Effects and contracts
 /// hang together if the whole signature cannot fit at its declaration column.
 priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, start: u64, end: u64, column: u64) {
+    let body = ts[end].kind is blood.Tok.Punct { p: .LBrace }
+    let through = if body { flat_through(ts, doc, plan, end) } else { doc.sizes[end - 1].flat }
+    let overflow = !fits(column, through - doc.sizes[start].flat)
     let params = end
     let clauses: Vec<u64> = []
     let i = start
@@ -12,7 +15,7 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Plac
             params = i
         }
         if !(plan[i].reason is .Fit) { separate = true }
-        if ts[i].kind is blood.Tok.Keyword { k: .For } && !fits(column, doc.sizes[end].flat - doc.sizes[start].flat) {
+        if ts[i].kind is blood.Tok.Keyword { k: .For } && overflow {
             plan[i].before = .Line
             plan[i].until = end.to_u32()
         }
@@ -26,15 +29,13 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Plac
     // layer service list, give each effect row its own continuation.
     if clauses.len() > 1 && params < end && group_end(doc.nodes, params) + 1 < clauses[0] { separate = true }
     let stop = if clauses.is_empty() { end } else { clauses[0] }
-    let brace = if stop == end && ts[end].kind is blood.Tok.Punct { p: .LBrace } {
-        if doc.nodes[end].mate.to_u64() == end + 1 { 3u64 } else { 2u64 }
-    } else { 0u64 }
-    if params < stop && !fits(column, doc.sizes[stop - 1].flat - doc.sizes[start].flat + brace) {
+    let signature = if stop == end { through } else { doc.sizes[stop - 1].flat }
+    if params < stop && group_end(doc.nodes, params) > params + 1 && !fits(column, signature - doc.sizes[start].flat) {
         plan[params].reason = .Header
     }
-    if !clauses.is_empty() && (separate || !fits(column, doc.sizes[end].flat - doc.sizes[start].flat)) {
+    if !clauses.is_empty() && (separate || overflow) {
         for at in clauses { plan[at].before = .Line; plan[at].until = end.to_u32() }
-        if ts[end].kind is blood.Tok.Punct { p: .LBrace } { plan[end].before = .Line }
+        if body { plan[end].before = .Line }
     }
 }
 

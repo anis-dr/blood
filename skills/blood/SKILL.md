@@ -137,7 +137,7 @@ No stutter (`csv.parse`), `Owner.Companion`, `Error`/`Owner.Error`/`FooError`, `
 |---|---|
 | Start, learn, inspect | `new [PATH] [--name PKG] [--lib \| --workspace]` / `guide [topic\|list]` / `show [--sig \| --docs \| --callers \| --expanded] SYM...` |
 | Bind and check the checkout | `load DIR` |
-| Format (2 spaces, soft 80, 16 MiB) | `fmt [--check] [--diff] PATH...` `fmt [--stdin-filepath PATH] -` `fmt --print-config` `fmt --explain FILE`. Check/diff exit 1 on edits, 2 on error. |
+| Format (4 spaces, soft 80, 16 MiB) | `fmt [--check] [--diff] PATH...` `fmt [--stdin-filepath PATH] -` `fmt --print-config` `fmt --explain FILE`. Check/diff exit 1 on edits, 2 on error. |
 | Types, ownership and lints | `check [PATH\|SYM...]` / `lint [--fix [--dry-run]] [--dead [--entry NAME]...] [NAME\|FILE...]` |
 | Signatures and structure | `map [PATH\|GLOB...] [--sig] [--docs] [--all] [--deps] [--outline] [--kind fn\|type\|trait\|impl\|test]` |
 | Tests | `test [TARGET...] [-k TEXT] [--all-reaching] [--list] [--dev \| --release] [--guard[=underflow]] [--seed N \| --seeds N\|START:COUNT \| --fuzz N\|Ns \| --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm\|native] [--trace] [--timeout SEC\|TEST=SEC]... [--show-output] [--update] [--slowest N]` |

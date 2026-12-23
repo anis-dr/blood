@@ -19,7 +19,7 @@ pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
         0 => {
             let suffix = if t.bool() { "[0]" } else { "(1)" }
             ("if a{if b{x}else{y}}else if c{d}else{e}$suffix",
-                "if a {\n    if b { x } else { y }\n  } else if c {\n    d\n  } else {\n    e\n  }$suffix")
+                "if a {\n        if b { x } else { y }\n    } else if c {\n        d\n    } else {\n        e\n    }$suffix")
         }
         1 => {
             let op = if t.bool() { "+" } else { "-" }
@@ -27,27 +27,27 @@ pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
         }
         2 => ("xs.map { x=>x+$n }", "xs.map { x => x + $n }")
         3 => ("match x{.Some(y) if y>$n=>y+2,_=>0}",
-            "match x {\n    .Some(y) if y > $n => y + 2,\n    _ => 0,\n  }")
+            "match x {\n        .Some(y) if y > $n => y + 2,\n        _ => 0,\n    }")
         4 => {
             let dot = if t.bool() { "." } else { "" }
             let rest = if dot.is_empty() { "." } else { "" }
-            ("a()$dot$gap$note\n${rest}chain().foo()", "a()$dot $note\n    ${rest}chain().foo()")
+            ("a()$dot$gap$note\n${rest}chain().foo()", "a()$dot $note\n        ${rest}chain().foo()")
         }
-        5 => ("work($n,$gap$note\n2)", "work(\n    $n, $note\n    2,\n  )")
-        6 => ("work(\n$note\n)", "work(\n    $note\n  )")
+        5 => ("work($n,$gap$note\n2)", "work(\n        $n, $note\n        2,\n    )")
+        6 => ("work(\n$note\n)", "work(\n        $note\n    )")
         7 => {
             let words = ["view", "in", "is", "defer", "errdefer"]
             let word = words[t.pick(5)]
-            ("let y=$word($n,);let z=$word[0]", "let y = $word($n);\n  let z = $word[0]")
+            ("let y=$word($n,);let z=$word[0]", "let y = $word($n);\n    let z = $word[0]")
         }
-        8 => ("apply(a\n-1)\n[$n]", "apply(\n    a\n    -1\n  )\n  [$n]")
+        8 => ("apply(a\n-1)\n[$n]", "apply(\n        a\n        -1\n    )\n    [$n]")
         9 => {
             path = "package.blood"
             ("Package{name:\"p$n\",deps:[Dep{name:\"lib\"}]}", "Package { name: \"p$n\", deps: [Dep { name: \"lib\" }] }")
         }
         10 => {
             let skip = "// fmt: skip\n${gap}fn keep( ){$n}"
-            ("$skip\n///doc$n\nfn g(){1}", "$skip\n\n/// doc$n\nfn g() {\n  1\n}")
+            ("$skip\n///doc$n\nfn g(){1}", "$skip\n\n/// doc$n\nfn g() {\n    1\n}")
         }
         12 => {
             path = "workspace.blood"
@@ -84,28 +84,28 @@ pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
         14 => {
             let lead = "// leading 🩸$n"
             let tail = "// trailing é$n"
-            ("work(\n$lead\n$n,$gap$tail\n$note\n)", "work(\n    $lead\n    $n, $tail\n    $note\n  )")
+            ("work(\n$lead\n$n,$gap$tail\n$note\n)", "work(\n        $lead\n        $n, $tail\n        $note\n    )")
         }
         _ => {
             // 'g(', ', ', quoted double-cell scalar, ')' cost nine cells.
             let depth = t.pick(4)
-            let cells = 68 + t.pick(3) - 2 * depth
+            let cells = 66 + t.pick(3) - 4 * depth
             let name = std.text.repeat("x", cells)
-            let indent = std.text.repeat("  ", 1 + depth)
+            let indent = std.text.repeat("    ", 1 + depth)
             let glyph = if n % 2 == 0 { "界" } else { "🩸" }
             let input = "g($name,\"$glyph\")"
             let output = if cells + 9 + indent.len() <= 80 { "g($name, \"$glyph\")" }
-                else { "g(\n$indent  $name,\n$indent  \"$glyph\",\n$indent)" }
+                else { "g(\n$indent    $name,\n$indent    \"$glyph\",\n$indent)" }
             for i in 0..depth {
-                let outer = std.text.repeat("  ", depth - i)
+                let outer = std.text.repeat("    ", depth - i)
                 input = "if ok{$input}"
-                output = "if ok {\n$outer  $output\n$outer}"
+                output = "if ok {\n$outer    $output\n$outer}"
             }
             (input, output)
         }
     }
     let input = if path != "a.blood" || family == 10 { "$raw\n" } else { "fn f( ){$gap$raw\n}" }
-    let expected = if path != "a.blood" || family == 10 { "$want\n" } else { "fn f() {\n  $want\n}\n" }
+    let expected = if path != "a.blood" || family == 10 { "$want\n" } else { "fn f() {\n    $want\n}\n" }
     FormatExample { path, input: input.replace("\n", eol), expected: expected.replace("\n", eol) }
 }
 
@@ -184,7 +184,7 @@ test "format grammar differential" (seed: u64) {
 test "format oracle catches a lost comment and an unmeasured line suffix" {
     let note = "// ${std.text.repeat("x", 67)}"
     let src = "fn f(){foo(a,b) $note\n}"
-    let sample = FormatExample { path: "a.blood", input: src.clone(), expected: "fn f() {\n  foo(\n    a,\n    b,\n  ) $note\n}\n" }
+    let sample = FormatExample { path: "a.blood", input: src.clone(), expected: "fn f() {\n    foo(\n        a,\n        b,\n    ) $note\n}\n" }
     assert agrees(sample)
     let (tree, ts) = parse_source(src, false)?
     for drop in [true, false] {
@@ -202,7 +202,7 @@ test "format oracle catches a lost comment and an unmeasured line suffix" {
 
 test "format measured suffix width matches the emitted line at the margin" {
     for trailing in ["", ","] {
-        for size in [66u64, 67u64, 68u64] {
+        for size in [63u64, 64u64, 65u64] {
             let name = std.text.repeat("x", size)
             let src = "fn f(){g($name,\"界\"$trailing) //\n}"
             let (tree, ts) = parse_source(src, false)?
@@ -211,8 +211,8 @@ test "format measured suffix width matches the emitted line at the margin" {
             let open = 6u64
             assert doc.nodes[open].kind is .Call
             let close = doc.nodes[open].mate.to_u64()
-            let predicted = 4 + flat_through(ts, doc, layout.ops, close + 1) - doc.sizes[open].flat
-            let inline = "  g($name, \"界\") //"
+            let predicted = 6 + flat_through(ts, doc, layout.ops, close + 1) - doc.sizes[open].flat
+            let inline = "    g($name, \"界\") //"
             assert predicted == std.text.str_width(inline)
             let out = emit_layout(src, ts, doc, move layout, FORMAT_MAX_BYTES, "\n")?
             assert out.text.contains(inline) == (predicted <= 80)

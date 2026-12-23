@@ -31,10 +31,8 @@ priv fn explain_width(mut trace: LayoutTrace, src: str, at: u64, name: str, choi
     decision(mut trace, src, at, "$name $choice (needs $width columns, $left available after column $column)")
 }
 
-priv fn explain_group(mut trace: LayoutTrace, src: str, ts: [blood.SourceToken], doc: Document, plan: [Placement], open: u64, column: u64, layout: GroupLayout) {
-    let group = plan[open]
-    let close = doc.nodes[open].mate.to_u64()
-    let name = match doc.nodes[open].kind {
+priv fn explain_group(mut trace: LayoutTrace, src: str, ts: [blood.SourceToken], nodes: [DocToken], open: u64, column: u64, group: GroupDecision) {
+    let name = match nodes[open].kind {
         .Call => "call"
         .Record => "record"
         .Signature => "parameters"
@@ -57,15 +55,15 @@ priv fn explain_group(mut trace: LayoutTrace, src: str, ts: [blood.SourceToken],
     if !(group.reason is .Fit) {
         let why = if group.reason is .Body { "nonempty body" } else if group.reason is .Concurrent { "trailing comma" } else { rule_name(group.reason) }
         decision(mut trace, src, at, "$name multiline ($why)")
-    } else if layout is .Empty {
-        if doc.nodes[open].kind is .Call | .Record { decision(mut trace, src, at, "$name inline (empty)") }
+    } else if group.layout is .Empty {
+        if nodes[open].kind is .Call | .Record { decision(mut trace, src, at, "$name inline (empty)") }
     } else {
-        let choice = match layout {
+        let choice = match group.layout {
             .Wrapper => "wrap inner call"
             .Packed => "packed rows"
             .Expanded => "multiline"
             .Inline | .Empty => "inline"
         }
-        explain_width(mut trace, src, at, name, choice, flat_through(ts, doc, plan, close + 1) - doc.sizes[open].flat, column)
+        explain_width(mut trace, src, at, name, choice, group.width, column)
     }
 }

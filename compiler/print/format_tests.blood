@@ -16,7 +16,7 @@ test "format preserves scripts, docs, intervening comments and CRLF" {
     let bom = std.text.from_scalar(0xfeff)
     let header = "${bom}#!/usr/bin/env blood  \r\n"
     let src = "  /// naïve 🩸  \r\n  // { note }  \r\n fn f() {  \r\n\twork()  // ]  \r\n  \r\n// end  \r\n  } \t"
-    let want = "/// naïve 🩸  \r\n// { note }\r\nfn f() {\r\n  work() // ]\r\n\r\n  // end\r\n}\r\n"
+    let want = "/// naïve 🩸  \r\n// { note }\r\nfn f() {\r\n    work() // ]\r\n\r\n    // end\r\n}\r\n"
     assert_format("$header$src", "$header$want")?
     let tree = blood.parse(format_source("$header$src")?)?
     assert tree.docs.len() == 1
@@ -31,17 +31,17 @@ test "format leaves raw, quoted and interpolated block strings opaque" {
     let body = "let s = \"\"\"\n  🩸 // {  \n  $${call(\"}\")}\n  \"\"\""
     let raw = "let r = r#\"{\n//  \n}\"#"
     let quoted = "let q = \"[\n  // ]  \""
-    assert_format("fn f() {\n$body\n$raw\n$quoted\n}", "fn f() {\n  $body\n  $raw\n  $quoted\n}")?
+    assert_format("fn f() {\n$body\n$raw\n$quoted\n}", "fn f() {\n    $body\n    $raw\n    $quoted\n}")?
 }
 
 test "format indents effects, closures and nested match arms" {
     assert_format("fn f() needs {\nS\n} fails { E } {\nxs.map { x =>\nmatch x {\n.Some(y) => {\ny\n},\n.None => 0\n}\n}\n}\n",
-        "fn f() needs { S } fails { E } {\n  xs.map { x =>\n    match x {\n      .Some(y) => {\n        y\n      }\n      .None => 0,\n    }\n  }\n}\n")?
+        "fn f() needs { S } fails { E } {\n    xs.map { x =>\n        match x {\n            .Some(y) => {\n                y\n            }\n            .None => 0,\n        }\n    }\n}\n")?
 }
 
 test "format preserves tight minus arguments and a separate bracket statement" {
     let got = format_source("fn f() {\napply(a\n-1)\n[b]\n}")?
-    assert got == "fn f() {\n  apply(\n    a\n    -1\n  )\n  [b]\n}\n"
+    assert got == "fn f() {\n    apply(\n        a\n        -1\n    )\n    [b]\n}\n"
     let tree = blood.parse(got)?
     let split = false
     let list = false
@@ -65,7 +65,7 @@ test "format refuses malformed source and detached docs" {
 
 test "format indents parsed continuations without treating variants as receivers" {
     assert_format("fn f() {\nlet ok = a\n&& b ||\nc\nxs\n.map(f)\n}",
-        "fn f() {\n  let ok = a && b || c\n  xs.map(f)\n}")?
+        "fn f() {\n    let ok = a && b || c\n    xs.map(f)\n}")?
 }
 
 test "format bounds input and expansion for tokens and comment-only gaps" {
@@ -79,45 +79,45 @@ test "format bounds input and expansion for tokens and comment-only gaps" {
 
 test "format carries a continuation through a call but stops before the if body" {
     let src = "fn f() {\nlet req = build()\n.with_options(\nvalue,\n)?\nif ok\n&& check(\nreq,\n) {\nrun()\n}\n}"
-    let want = "fn f() {\n  let req = build().with_options(value)?\n  if ok && check(req) {\n    run()\n  }\n}"
+    let want = "fn f() {\n    let req = build().with_options(value)?\n    if ok && check(req) {\n        run()\n    }\n}"
     assert_format(src, want)?
 }
 
 test "format nests catch arms and breaks a call around a record" {
     assert_format("fn f(){let x=open() catch { e=>{\nreport(e)\nreturn\n} }}",
-        "fn f() {\n  let x = open() catch {\n    e => {\n      report(e)\n      return\n    }\n  }\n}")?
+        "fn f() {\n    let x = open() catch {\n        e => {\n            report(e)\n            return\n        }\n    }\n}")?
     assert_format("fn save(){put(mut db,Row {a:1,b:2 // keep  \nc:3},limit)} // EOF",
-        "fn save() {\n  put(\n    mut db,\n    Row {\n      a: 1,\n      b: 2, // keep\n      c: 3,\n    },\n    limit,\n  )\n} // EOF")?
+        "fn save() {\n    put(\n        mut db,\n        Row {\n            a: 1,\n            b: 2, // keep\n            c: 3,\n        },\n        limit,\n    )\n} // EOF")?
 }
 
 test "format breaks a whole conditional chain and leaves short value choices flat" {
     assert_format("fn f(){let v=if a{1}else if b{2}\nelse{3}\nif ready{start();run()}else{wait()}\nif ok{v}else{0}}",
-        "fn f() {\n  let v = if a {\n    1\n  } else if b {\n    2\n  } else {\n    3\n  }\n  if ready {\n    start();\n    run()\n  } else {\n    wait()\n  }\n  if ok { v } else { 0 }\n}")?
+        "fn f() {\n    let v = if a {\n        1\n    } else if b {\n        2\n    } else {\n        3\n    }\n    if ready {\n        start();\n        run()\n    } else {\n        wait()\n    }\n    if ok { v } else { 0 }\n}")?
     assert_format("fn f(){if x{a()}else{b()}\nif y{return 1}else{2}}",
-        "fn f() {\n  if x {\n    a()\n  } else {\n    b()\n  }\n  if y {\n    return 1\n  } else {\n    2\n  }\n}")?
+        "fn f() {\n    if x {\n        a()\n    } else {\n        b()\n    }\n    if y {\n        return 1\n    } else {\n        2\n    }\n}")?
 }
 
 test "format distinguishes ranges, updates, labels and grouped values" {
     assert_format("fn f(){let a=S {x:1\n..base}\nlet b=S {x:1..end}\nuse(a,label:(b))\n(c)\n[d]}",
-        "fn f() {\n  let a = S {\n    x: 1,\n    ..base\n  }\n  let b = S { x: 1..end }\n  use(a, label: (b))\n  (c)\n  [d]\n}")?
+        "fn f() {\n    let a = S {\n        x: 1,\n        ..base\n    }\n    let b = S { x: 1..end }\n    use(a, label: (b))\n    (c)\n    [d]\n}")?
     assert_format("fn f(){let x=0..=n\nlet y=data[..=n]\nfor i in 0..=10{total+=i}}",
-        "fn f() {\n  let x = 0..=n\n  let y = data[..=n]\n  for i in 0..=10 {\n    total += i\n  }\n}")?
+        "fn f() {\n    let x = 0..=n\n    let y = data[..=n]\n    for i in 0..=10 {\n        total += i\n    }\n}")?
     assert_format("fn f(){call((\nvalue\n),label:true)}",
-        "fn f() {\n  call((value), label: true)\n}")?
+        "fn f() {\n    call((value), label: true)\n}")?
 }
 
 test "format fits return types and hangs contract and effect clauses" {
     assert_format("pub fn compute(first:Entry,second:Entry,options:CalculationOptions)->Option<CalculationResult>{result}",
-        "pub fn compute(\n  first: Entry,\n  second: Entry,\n  options: CalculationOptions,\n) -> Option<CalculationResult> {\n  result\n}")?
+        "pub fn compute(\n    first: Entry,\n    second: Entry,\n    options: CalculationOptions,\n) -> Option<CalculationResult> {\n    result\n}")?
     assert_format("fn read(x:u64) needs {Fs} fails {Err} requires x>0 ensures {r=>r>0}{x}",
-        "fn read(x: u64)\n  needs { Fs }\n  fails { Err }\n  requires x > 0\n  ensures { r => r > 0 }\n{\n  x\n}")?
+        "fn read(x: u64)\n    needs { Fs }\n    fails { Err }\n    requires x > 0\n    ensures { r => r > 0 }\n{\n    x\n}")?
 }
 
 test "format breaks only the operators belonging to each chain" {
     assert_format("fn f(){first_condition &&\n(second_condition ||\nthird_condition) && (x-y).to_f64()>0}",
-        "fn f() {\n  first_condition\n    && (second_condition || third_condition)\n    && (x - y).to_f64() > 0\n}")?
+        "fn f() {\n    first_condition\n        && (second_condition || third_condition)\n        && (x - y).to_f64() > 0\n}")?
     assert_format("fn f(){client.request(important_document).with_header(key,value).with_options(token,timeout)}",
-        "fn f() {\n  client.request(important_document)\n    .with_header(key, value)\n    .with_options(token, timeout)\n}")?
+        "fn f() {\n    client.request(important_document)\n        .with_header(key, value)\n        .with_options(token, timeout)\n}")?
 }
 
 test "format compares syntax even when both versions parse" {
@@ -143,18 +143,18 @@ test "format token index finds the next token across gaps, long tokens and block
 }
 
 test "format fits Unicode literals by scalar count at the column limit" {
-    let fit = std.text.repeat("é", 63)
+    let fit = std.text.repeat("é", 61)
     let over = "${fit}🩸"
     assert_format("fn f(){draw(\"$fit\",value)\ndraw(\"$over\",value)}",
-        "fn f() {\n  draw(\"$fit\", value)\n  draw(\n    \"$over\",\n    value,\n  )\n}")?
+        "fn f() {\n    draw(\"$fit\", value)\n    draw(\n        \"$over\",\n        value,\n    )\n}")?
 }
 
 test "format equivalent lists without removing singleton tuple separators" {
     for src in ["fn f(a:u64,){foo([1,2,],(a,),)}", "fn f(\na: u64\n)\n{\nfoo(\n[1, 2],\n(a,)\n)\n}"] {
-        assert_format(src, "fn f(a: u64) {\n  foo([1, 2], (a,))\n}")?
+        assert_format(src, "fn f(a: u64) {\n    foo([1, 2], (a,))\n}")?
     }
-    assert_format("\n\nfn f(){\n\n1    // ok  \n\n\n2\n\n}\n\n", "fn f() {\n  1 // ok\n\n  2\n}")?
-    assert_format("fn a(){1}fn b(){2}", "fn a() {\n  1\n}\n\nfn b() {\n  2\n}")?
+    assert_format("\n\nfn f(){\n\n1    // ok  \n\n\n2\n\n}\n\n", "fn f() {\n    1 // ok\n\n    2\n}")?
+    assert_format("fn a(){1}fn b(){2}", "fn a() {\n    1\n}\n\nfn b() {\n    2\n}")?
 }
 
 test "format closure commas belong to the closure and contextual names remain names" {
@@ -167,15 +167,15 @@ test "format closure commas belong to the closure and contextual names remain na
     assert format_source(text)? == text
     let sig = format_source("fn run_long(first_long_param_name:u64,second_long_param_name:u64,f:|u64,u64|->bool fails E)->bool fails E{f(1,2)?}")?
     assert sig.contains("f: |u64, u64| -> bool fails E,")
-    assert_format("fn f(){let f=| x ,y |x+y\nmatch v{.A|.B=>1}}", "fn f() {\n  let f = |x, y| x + y\n  match v {\n    .A | .B => 1,\n  }\n}")?
+    assert_format("fn f(){let f=| x ,y |x+y\nmatch v{.A|.B=>1}}", "fn f() {\n    let f = |x, y| x + y\n    match v {\n        .A | .B => 1,\n    }\n}")?
 }
 
 test "format continuations and comments stay with the syntax that owns them" {
     assert_format("fn f(){let n=\n// why\ncompute(1,2)\nlet v=x\n?? y\nlet a=x && // why\ny}",
-        "fn f() {\n  let n =\n    // why\n    compute(1, 2)\n  let v = x ?? y\n  let a = x && // why\n    y\n}")?
-    assert_format("fn f(){let x=1\n{1}}", "fn f() {\n  let x = 1\n  {\n    1\n  }\n}")?
+        "fn f() {\n    let n =\n        // why\n        compute(1, 2)\n    let v = x ?? y\n    let a = x && // why\n        y\n}")?
+    assert_format("fn f(){let x=1\n{1}}", "fn f() {\n    let x = 1\n    {\n        1\n    }\n}")?
     let text = format_source("fn f(){let eligible=!entry.hidden && entry.bytes>=policy.minimum_bytes && policy.includes(entry.path,entry.modified,entry.owner)}")?
-    assert text.contains("\n    && entry.bytes >= policy.minimum_bytes\n    && policy.includes(")
+    assert text.contains("\n        && entry.bytes >= policy.minimum_bytes\n        && policy.includes(")
     assert format_source(text)? == text
 }
 
@@ -185,7 +185,7 @@ test "format round trips compiler and standard library sources" {
             let src = std.sys.Fs.read_text(std.path.join(blood.parse_repo_root(), path))?
             let out = format_source(src)?
             assert out.ends_with("\n") && !out.ends_with("\n\n")
-            assert !out.contains("fn\n  fails(") && !out.contains("Fault.\n  needs(")
+            assert !out.contains("fn\n    fails(") && !out.contains("Fault.\n    needs(")
             assert !out.contains("|a: FrameSpan,\n") && !out.contains("... mut attr:")
             assert format_source(out)? == out
         }
@@ -208,15 +208,15 @@ test "format equivalent breaks within expressions while keeping statement separa
     }
     let src = "fn f(){loop {let _ = try {match section {\"Media & Backups\"|\"Installers\"|\"Large & Old Files\"|\"Caches & Logs\"=>{},}} catch {e=>false}}}"
     let out = format_source(src)?
-    assert out.contains("\n          | \"Installers\"") && format_source(out)? == out
+    assert out.contains("\n                    | \"Installers\"") && format_source(out)? == out
 }
 
 test "format long arithmetic, generics, assignment, field chains and nested calls" {
     let src = "fn f<FirstVeryLongTypeParameter,SecondVeryLongTypeParameter,ThirdVeryLongTypeParameter>(){let a=first_real_value+second_real_value+third_real_value+fourth_real_value+fifth_real_value\nlet long_variable_name_with_qualifier=another_long_variable_name_with_qualifier\nvalue.first_long_field.second_long_field.third_long_field.fourth_long_field.last_long_field\nreturn foo(bar(baz(lookup(first_really_long_variable_name,second_really_long_variable_name))))}"
     let out = format_source(src)?
     assert out.contains("fn f<\n") && out.contains(" +\n")
-    assert out.contains("qualifier =\n    another") && out.contains("\n    .second_long_field")
-    assert out.contains("return foo(bar(baz(lookup(\n    first")
+    assert out.contains("qualifier =\n        another") && out.contains("\n        .second_long_field")
+    assert out.contains("return foo(bar(baz(lookup(\n        first")
     assert format_source(out)? == out
 }
 
@@ -238,20 +238,20 @@ test "format type arguments stop before later comparisons and shared angle tails
 
 test "format keeps separate punctuation and recognizes real contract boundaries" {
     assert_format("fn f(cb:| | ->u64){invoke(| | 2u64)}",
-        "fn f(cb: | | -> u64) {\n  invoke(| | 2u64)\n}")?
+        "fn f(cb: | | -> u64) {\n    invoke(| | 2u64)\n}")?
     assert_format("fn f(x:Box<Box<u8>\n>){let y:Box<u8> = x\nlet z:Box<u8>=x}",
-        "fn f(x: Box<Box<u8> >) {\n  let y: Box<u8> = x\n  let z: Box<u8> = x\n}")?
+        "fn f(x: Box<Box<u8> >) {\n    let y: Box<u8> = x\n    let z: Box<u8> = x\n}")?
     assert_format("fn f(x:T) requires x.fails() requires needs>0 && fails==0{x}",
-        "fn f(x: T)\n  requires x.fails()\n  requires needs > 0 && fails == 0\n{\n  x\n}")?
-    assert_format("fn f(){call(|x,y,|x+y)}", "fn f() {\n  call(|x, y| x + y)\n}")?
+        "fn f(x: T)\n    requires x.fails()\n    requires needs > 0 && fails == 0\n{\n    x\n}")?
+    assert_format("fn f(){call(|x,y,|x+y)}", "fn f() {\n    call(|x, y| x + y)\n}")?
 }
 
 test "format chooses breaks in nested groups and propagating chains" {
     let src = "fn f(){first_value_is_enabled && second_value_is_enabled && third_value_is_enabled && fourth_value_is_enabled || fallback\nclient.connect()?.load_configuration()?.open_workspace()?.prepare_session()?.start()?\nfirst_long_variable + second_long_variable + // why\nthird_long_variable + fourth_long_variable}"
     let out = format_source(src)?
-    assert out.contains("\n    && second_value_is_enabled") && out.contains("\n    || fallback")
-    assert out.contains("connect()?\n    .load_configuration()?\n    .open_workspace()?")
-    assert out.contains("  first_long_variable + second_long_variable + // why\n    third_long_variable + fourth_long_variable\n")
+    assert out.contains("\n        && second_value_is_enabled") && out.contains("\n        || fallback")
+    assert out.contains("connect()?\n        .load_configuration()?\n        .open_workspace()?")
+    assert out.contains("    first_long_variable + second_long_variable + // why\n        third_long_variable + fourth_long_variable\n")
     assert format_source(out)? == out
 }
 
@@ -269,7 +269,7 @@ test "format ignores optional newlines around values and delimiters" {
         let b = format_source("fn f(){${pair.1}}")?
         assert a == b
     }
-    assert_format("fn f(a:\nu64)->\nu64{a}", "fn f(a: u64) -> u64 {\n  a\n}")?
+    assert_format("fn f(a:\nu64)->\nu64{a}", "fn f(a: u64) -> u64 {\n    a\n}")?
 }
 
 test "format includes attached punctuation when fitting child groups" {
@@ -289,18 +289,18 @@ test "format includes attached punctuation when fitting child groups" {
     let out = format_source("fn f(){invoke(|a:$ty,b:$ty,c:$ty,d:$ty| a)}")?
     assert out.contains("|a: $ty,\n") && out.contains("b: $ty,\n") && out.contains("d: $ty| a")
     assert_format("fn f(x:Box<u8>){let z:Box<u8>=x\nlet b=z.value>=1}",
-        "fn f(x: Box<u8>) {\n  let z: Box<u8> = x\n  let b = z.value >= 1\n}")?
+        "fn f(x: Box<u8>) {\n    let z: Box<u8> = x\n    let b = z.value >= 1\n}")?
 }
 
 test "format keeps multiline effect rows indented and joins short header breaks" {
     for header in ["fn f() needs {F}", "fn f()\nneeds\n{ F }"] {
-        assert_format("$header {1}", "fn f() needs { F } {\n  1\n}")?
+        assert_format("$header {1}", "fn f() needs { F } {\n    1\n}")?
     }
     assert_format("fn f() -> u64 needs { F } fails { E } {1}",
-        "fn f() -> u64\n  needs { F }\n  fails { E }\n{\n  1\n}")?
+        "fn f() -> u64\n    needs { F }\n    fails { E }\n{\n    1\n}")?
     assert_format("fn f() -> u64\nneeds { F }\nfails { E } {1}",
-        "fn f() -> u64\n  needs { F }\n  fails { E }\n{\n  1\n}")?
-    assert_format("fn f\n(x:\nu64)\n->\nu64\n{x}", "fn f(x: u64) -> u64 {\n  x\n}")?
+        "fn f() -> u64\n    needs { F }\n    fails { E }\n{\n    1\n}")?
+    assert_format("fn f\n(x:\nu64)\n->\nu64\n{x}", "fn f(x: u64) -> u64 {\n    x\n}")?
 }
 
 test "format converges at every legal equivalent token gap" {
@@ -329,8 +329,8 @@ test "format converges at every legal equivalent token gap" {
         }
     }
     assert checked > 100
-    assert_format("fn f(){let x:simd<u8,\n32>=y\nx>>1}", "fn f() {\n  let x: simd<u8, 32> = y\n  x >> 1\n}")?
-    assert_format("fn f(){apply(|x|\n// why\nx+1)}", "fn f() {\n  apply(\n    |x|\n      // why\n      x + 1\n  )\n}")?
+    assert_format("fn f(){let x:simd<u8,\n32>=y\nx>>1}", "fn f() {\n    let x: simd<u8, 32> = y\n    x >> 1\n}")?
+    assert_format("fn f(){apply(|x|\n// why\nx+1)}", "fn f() {\n    apply(\n        |x|\n            // why\n            x + 1\n    )\n}")?
 }
 
 test "format grouped expressions, alternatives and indexed receivers at their own depth" {
@@ -346,14 +346,14 @@ test "format grouped expressions, alternatives and indexed receivers at their ow
         ("$a$a is .$v$v", ".$v$v")
     ] {
         let out = format_source("fn f(){${pair.0}}")?
-        assert out.contains("\n    ${pair.1}") || out.contains("\n      ${pair.1}") || out.contains("\n        ${pair.1}")
+        assert out.contains("\n        ${pair.1}") || out.contains("\n            ${pair.1}") || out.contains("\n                ${pair.1}")
         for line in out.lines() { assert line.len() <= 80 }
         assert format_source(out)? == out
     }
-    assert_format("fn f(){run(a,b,) { x => x }}", "fn f() {\n  run(a, b) { x => x }\n}")?
-    assert_format("fn f(){run(a,b,) |x:u64| use_it(x)}", "fn f() {\n  run(a, b) |x: u64| use_it(x)\n}")?
+    assert_format("fn f(){run(a,b,) { x => x }}", "fn f() {\n    run(a, b) { x => x }\n}")?
+    assert_format("fn f(){run(a,b,) |x:u64| use_it(x)}", "fn f() {\n    run(a, b) |x: u64| use_it(x)\n}")?
     let out = format_source("fn f(x:Container<FirstVeryLongTypeArgumentHere,Inner<SecondVeryLongTypeArgumentHere>>){x}")?
-    assert out.contains("Inner<SecondVeryLongTypeArgumentHere>,\n  >,")
+    assert out.contains("Inner<SecondVeryLongTypeArgumentHere>,\n    >,")
 }
 
 test "format fits inserted and omitted punctuation on the first render" {
@@ -391,17 +391,17 @@ test "format reserves outer punctuation at the margin with and without input com
 }
 
 test "format separates closure bodies, concurrent arms and member attributes" {
-    assert_format("fn f(){run(a) {\nlet v=1\nv\n}}", "fn f() {\n  run(a) {\n    let v = 1\n    v\n  }\n}")?
+    assert_format("fn f(){run(a) {\nlet v=1\nv\n}}", "fn f() {\n    run(a) {\n        let v = 1\n        v\n    }\n}")?
     for name in ["all", "race", "race_ok"] {
-        assert_format("fn f(){$name { a(), b(), }}", "fn f() {\n  $name {\n    a(),\n    b(),\n  }\n}")?
-        assert_format("fn f(){$name { a(), b() }}", "fn f() {\n  $name { a(), b() }\n}")?
+        assert_format("fn f(){$name { a(), b(), }}", "fn f() {\n    $name {\n        a(),\n        b(),\n    }\n}")?
+        assert_format("fn f(){$name { a(), b() }}", "fn f() {\n    $name { a(), b() }\n}")?
     }
     assert_format("enum E{@cli.Command A{@cli.Flag a:u8,b:u8,c:u8}}",
-        "enum E {\n  @cli.Command\n  A {\n    @cli.Flag\n    a: u8,\n    b: u8,\n    c: u8,\n  },\n}")?
+        "enum E {\n    @cli.Command\n    A {\n        @cli.Flag\n        a: u8,\n        b: u8,\n        c: u8,\n    },\n}")?
 }
 
 test "format preserves both sides of generic lookahead without freezing ordinary comparisons" {
-    let name = std.text.repeat("v", 70)
+    let name = std.text.repeat("v", 65)
     for pair in [("both(", ")"), ("[", "]"), ("(", ")")] {
         let head = "fn f(){${pair.0}count"
         let end = "${pair.1}}"
@@ -412,8 +412,8 @@ test "format preserves both sides of generic lookahead without freezing ordinary
             assert format_source(out)? == out
         }
     }
-    assert_format("fn f(){a\n < limit}", "fn f() {\n  a < limit\n}")?
-    assert_format("fn f(){both(count\n < limit, size > value)}", "fn f() {\n  both(count < limit, size > value)\n}")?
+    assert_format("fn f(){a\n < limit}", "fn f() {\n    a < limit\n}")?
+    assert_format("fn f(){both(count\n < limit, size > value)}", "fn f() {\n    both(count < limit, size > value)\n}")?
     for expr in ["Flag.Empty<u8>\nis .Empty", "f<T>\n+ 1", "f<A<B>>\n== g", "if return\n{}", "while return\n{}"] {
         let out = format_source("fn f(){$expr}")?
         assert out.lines().len() >= 4
@@ -424,7 +424,7 @@ test "format preserves both sides of generic lookahead without freezing ordinary
 test "format permits a flat conditional ending in a cleanup" {
     assert format_source("fn f(){if ok {let a=1\n} else {b()}}")? == format_source("fn f(){if ok {let a=1} else {b()}}")?
     for stmt in ["defer a()", "errdefer a()"] {
-        let want = "fn f() {\n  if ok { $stmt } else { b() }\n}"
+        let want = "fn f() {\n    if ok { $stmt } else { b() }\n}"
         assert_format("fn f(){if ok {$stmt\n} else {b()}}", want)?
         assert_format("fn f(){if ok {$stmt} else {b()}}", want)?
     }
@@ -432,7 +432,7 @@ test "format permits a flat conditional ending in a cleanup" {
 
 test "format classifies grouped blocks, closures and prefix expressions by their contents" {
     for expr in ["!.Some(1)", "-.Zero", "((!.Some(1)))", "x - .Zero", "((.Some(1)))"] {
-        assert_format("fn f(){$expr}", "fn f() {\n  $expr\n}")?
+        assert_format("fn f(){$expr}", "fn f() {\n    $expr\n}")?
     }
     let name = std.text.repeat("x", 64)
     for pair in [
@@ -462,7 +462,7 @@ test "format normalizes optional enum and pattern commas, keeping singletons" {
         assert out == format_source(pair.1)?
         assert format_source(out)? == out
     }
-    assert_format("fn f(){let (a,)=x}", "fn f() {\n  let (a,) = x\n}")?
+    assert_format("fn f(){let (a,)=x}", "fn f() {\n    let (a,) = x\n}")?
 }
 
 test "format budgets the whole suffix attached to a closing delimiter" {
@@ -476,7 +476,7 @@ test "format budgets the whole suffix attached to a closing delimiter" {
         ("let v: Pair<aaaa, ", "> =")
     ] {
         let match_arm = pair.0.starts_with("match")
-        let width = if match_arm { 4u64 + ".A(aaaa, ".len() } else { 2 + pair.0.len() }
+        let width = if match_arm { 8u64 + ".A(aaaa, ".len() } else { 4 + pair.0.len() }
         let name = std.text.repeat("x", 81 - width - pair.1.len())
         let tail = match pair.1 {
             ") else {" => " return }"
@@ -496,89 +496,89 @@ test "format budgets the whole suffix attached to a closing delimiter" {
 
 test "format joins soft comparison breaks up to column 80" {
     assert_format("fn f(){first_value +\n second_value\n < limit}",
-        "fn f() {\n  first_value + second_value < limit\n}")?
+        "fn f() {\n    first_value + second_value < limit\n}")?
     assert_format("fn f(){both(first_value +\n second_value\n < limit, size > threshold)}",
-        "fn f() {\n  both(first_value + second_value < limit, size > threshold)\n}")?
-    let a = std.text.repeat("a", 21)
-    let b = std.text.repeat("b", 22)
-    let fit = "  both($a + $b < limit, size > threshold)"
+        "fn f() {\n    both(first_value + second_value < limit, size > threshold)\n}")?
+    let a = std.text.repeat("a", 20)
+    let b = std.text.repeat("b", 21)
+    let fit = "    both($a + $b < limit, size > threshold)"
     assert fit.len() == 80
     assert_format("fn f(){both($a +\n$b\n < limit, size > threshold)}", "fn f() {\n$fit\n}")?
     assert_format("fn f(){both(${a}a +\n$b\n < limit, size > threshold)}",
-        "fn f() {\n  both(\n    ${a}a + $b < limit,\n    size > threshold,\n  )\n}")?
+        "fn f() {\n    both(\n        ${a}a + $b < limit,\n        size > threshold,\n    )\n}")?
 }
 
 test "format budgets the two sides of a required comparison break independently" {
-    let a = std.text.repeat("a", 36)
-    let b = std.text.repeat("b", 37)
-    let fit = "    $a + $b"
+    let a = std.text.repeat("a", 34)
+    let b = std.text.repeat("b", 35)
+    let fit = "        $a + $b"
     assert fit.len() == 80
     for pair in [
-        ("first_value +\n second_value", "    first_value + second_value"),
-        ("$a + $a", "    $a + $a"),
+        ("first_value +\n second_value", "        first_value + second_value"),
+        ("$a + $a", "        $a + $a"),
         ("$a + $b", fit.clone()),
-        ("${a}a + $b", "    ${a}a +\n      $b"),
-        ("$a + $b$b", "    $a +\n      $b$b")
+        ("${a}a + $b", "        ${a}a +\n            $b"),
+        ("$a + $b$b", "        $a +\n            $b$b")
     ] {
         assert_format("fn f(){both(${pair.0}\n < limit, size > (limit + 1))}",
-            "fn f() {\n  both(\n${pair.1}\n      < limit,\n    size > (limit + 1),\n  )\n}")?
+            "fn f() {\n    both(\n${pair.1}\n            < limit,\n        size > (limit + 1),\n    )\n}")?
     }
-    let long = std.text.repeat("v", 70)
+    let long = std.text.repeat("v", 65)
     assert_format("fn f(){both(a+b\n < $long, size > (limit + 1))}",
-        "fn f() {\n  both(\n    a + b\n      < $long,\n    size > (limit + 1),\n  )\n}")?
+        "fn f() {\n    both(\n        a + b\n            < $long,\n        size > (limit + 1),\n    )\n}")?
     assert_format("fn f(){both(a < limit, size > $long)}",
-        "fn f() {\n  both(\n    a < limit,\n    size\n      > $long,\n  )\n}")?
+        "fn f() {\n    both(\n        a < limit,\n        size\n            > $long,\n    )\n}")?
 }
 
 test "format counts inline comments and keeps operators with their operands" {
-    let a = std.text.repeat("a", 33)
-    let b = std.text.repeat("b", 34)
-    let fit = "  $a + $b // keep"
+    let a = std.text.repeat("a", 32)
+    let b = std.text.repeat("b", 33)
+    let fit = "    $a + $b // keep"
     assert fit.len() == 80
     for op in ["<", ">", "==", "+"] {
         assert_format("fn f(){$a + $b // keep\n $op limit}",
-            "fn f() {\n$fit\n    $op limit\n}")?
+            "fn f() {\n$fit\n        $op limit\n}")?
         assert_format("fn f(){${a}a + $b // keep\n $op limit}",
-            "fn f() {\n  ${a}a +\n    $b // keep\n    $op limit\n}")?
+            "fn f() {\n    ${a}a +\n        $b // keep\n        $op limit\n}")?
     }
-    assert_format("fn f(){$a + $b // keep\n + c + d}", "fn f() {\n$fit\n    + c + d\n}")?
-    assert_format("fn f(){a + b + // keep\n $a + $b}", "fn f() {\n  a + b + // keep\n    $a + $b\n}")?
-    assert_format("fn f(){a + b\n// keep\n + $a + $b}", "fn f() {\n  a + b\n    // keep\n    + $a + $b\n}")?
+    assert_format("fn f(){$a + $b // keep\n + c + d}", "fn f() {\n$fit\n        + c + d\n}")?
+    assert_format("fn f(){a + b + // keep\n $a + $b}", "fn f() {\n    a + b + // keep\n        $a + $b\n}")?
+    assert_format("fn f(){a + b\n// keep\n + $a + $b}", "fn f() {\n    a + b\n        // keep\n        + $a + $b\n}")?
 }
 
 test "format reserves a logical operator and its trailing comment at column 80" {
-    let a = std.text.repeat("a", 31)
-    let b = std.text.repeat("b", 32)
+    let a = std.text.repeat("a", 30)
+    let b = std.text.repeat("b", 31)
     for op in ["&&", "||"] {
-        let fit = "  $a == $b $op // keep"
+        let fit = "    $a == $b $op // keep"
         assert fit.len() == 80
         assert_format("fn f(){$a == $b $op // keep\n flag}",
-            "fn f() {\n$fit\n    flag\n}")?
+            "fn f() {\n$fit\n        flag\n}")?
         assert_format("fn f(){${a}a == $b $op // keep\n flag}",
-            "fn f() {\n  ${a}a ==\n    $b $op // keep\n    flag\n}")?
+            "fn f() {\n    ${a}a ==\n        $b $op // keep\n        flag\n}")?
     }
 }
 
 test "format fits record literals, declarations and variants at their actual column" {
-    assert_format("fn f(){Point{x:1,y:2,z:3,}}", "fn f() {\n  Point { x: 1, y: 2, z: 3 }\n}")?
+    assert_format("fn f(){Point{x:1,y:2,z:3,}}", "fn f() {\n    Point { x: 1, y: 2, z: 3 }\n}")?
     assert_format("struct Point{x:u8,y:u8,z:u8}", "struct Point { x: u8, y: u8, z: u8 }")?
-    assert_format("enum E{Point{x:u8,y:u8,z:u8}}", "enum E {\n  Point { x: u8, y: u8, z: u8 },\n}")?
-    assert_format("struct S{@cli.Flag a:u8,b:u8}", "struct S {\n  @cli.Flag\n  a: u8,\n  b: u8,\n}")?
+    assert_format("enum E{Point{x:u8,y:u8,z:u8}}", "enum E {\n    Point { x: u8, y: u8, z: u8 },\n}")?
+    assert_format("struct S{@cli.Flag a:u8,b:u8}", "struct S {\n    @cli.Flag\n    a: u8,\n    b: u8,\n}")?
     for comma in ["", ","] {
         for suffix in ["", ".z", ".method()", " // note"] {
-            let head = "  Point { x: 1, y: 2, z: "
+            let head = "    Point { x: 1, y: 2, z: "
             let fit = std.text.repeat("v", 80 - head.len() - 2 - suffix.len())
             let src = "fn f(){Point{x:1,y:2,z:$fit$comma}$suffix\n}"
             assert_format(src, "fn f() {\n$head$fit }$suffix\n}")?
             let over = "fn f(){Point{x:1,y:2,z:${fit}v$comma}$suffix\n}"
-            assert_format(over, "fn f() {\n  Point {\n    x: 1,\n    y: 2,\n    z: ${fit}v,\n  }$suffix\n}")?
+            assert_format(over, "fn f() {\n    Point {\n        x: 1,\n        y: 2,\n        z: ${fit}v,\n    }$suffix\n}")?
         }
     }
 }
 
 test "format explains original lines, grammar and nested breaks without changing decisions" {
     let config = format_config()
-    assert config.contains("indent = 2 spaces") && config.contains("columns = 80 (soft)") && config.contains("blank_lines = 1")
+    assert config.contains("indent = 4 spaces") && config.contains("columns = 80 (soft)") && config.contains("blank_lines = 1")
     assert config.contains("records = inline when it fits") && config.contains("operators = break before && || | ??")
     let src = "fn f(){\r\nwrap(Point{x:1,// note\r\ny:2,z:3})\r\napply(a\r\n-1)\r\n[b]\r\na+b\r\n}"
     let result = format_document(src, false, .Explain)?
@@ -594,20 +594,20 @@ test "format explains original lines, grammar and nested breaks without changing
 }
 
 test "format explains fitting and overflowing records including the field access" {
-    let name = std.text.repeat("x", 51)
+    let name = std.text.repeat("x", 49)
     let fit = format_document("fn f(){Point{x:1,y:2,z:$name}.z}", false, .Explain)?
-    assert fit.explanation.contains("record inline (needs 71 columns, 71 available after column 9)")
+    assert fit.explanation.contains("record inline (needs 69 columns, 69 available after column 11)")
     let over = format_document("fn f(){Point{x:1,y:2,z:${name}x}.z}", false, .Explain)?
-    assert over.explanation.contains("record multiline (needs 72 columns, 71 available after column 9)")
+    assert over.explanation.contains("record multiline (needs 70 columns, 69 available after column 11)")
     assert over.text.contains("Point {\n")
 }
 
 test "format explains the stable record after replacing field separators with commas" {
     let result = format_document("pub fn f(){Point{x:1\ny:2\nz:3}}", false, .Explain)?
-    assert result.text == "pub fn f() {\n  Point { x: 1, y: 2, z: 3 }\n}\n"
+    assert result.text == "pub fn f() {\n    Point { x: 1, y: 2, z: 3 }\n}\n"
     assert result.explanation.contains("line 1: record multiline (newline separates elements)")
     assert result.explanation.contains("Final layout (formatted line numbers)\nline 1: block multiline")
-    assert result.explanation.contains("line 2: record inline (needs 19 columns, 71 available after column 9)")
+    assert result.explanation.contains("line 2: record inline (needs 19 columns, 69 available after column 11)")
     let expr = format_document("fn f(){both(a+b\n < limit,size > (limit + 1))}", false, .Explain)?
     assert expr.explanation.contains("line 2: keep newline (grammar requires the line break)")
     assert !expr.explanation.contains("Final layout")
@@ -620,49 +620,49 @@ test "format tries one assignment break before splitting the value" {
     for value in [flags, sum, call] {
         for binding in ["let manifest", "destination"] {
             let src = "fn f(){$binding=$value}"
-            assert_format(src, "fn f() {\n  $binding =\n    $value\n}")?
+            assert_format(src, "fn f() {\n    $binding =\n        $value\n}")?
             assert format_document(src, false, .Explain)?.explanation.contains("assignment break after =")
         }
     }
-    let name = std.text.repeat("v", 70)
-    assert_format("fn f(){let x=call($name)}", "fn f() {\n  let x =\n    call($name)\n}")?
-    assert_format("fn f(){let x=call(${name}v)}", "fn f() {\n  let x = call(\n    ${name}v\n  )\n}")?
-    assert_format("fn f(){let x=small(a,b)}", "fn f() {\n  let x = small(a, b)\n}")?
+    let name = std.text.repeat("v", 66)
+    assert_format("fn f(){let x=call($name)}", "fn f() {\n    let x =\n        call($name)\n}")?
+    assert_format("fn f(){let x=call(${name}v)}", "fn f() {\n    let x = call(\n        ${name}v\n    )\n}")?
+    assert_format("fn f(){let x=small(a,b)}", "fn f() {\n    let x = small(a, b)\n}")?
 }
 
 test "format measures literals and comments in Unicode display cells" {
     for pair in [("界", 2u64), ("é", 1u64), ("👩‍💻", 2u64)] {
-        let text = std.text.repeat("a", 70 - pair.1)
+        let text = std.text.repeat("a", 68 - pair.1)
         let body = "\"$text${pair.0}\""
-        assert_format("fn f(){call($body)}", "fn f() {\n  call($body)\n}")?
+        assert_format("fn f(){call($body)}", "fn f() {\n    call($body)\n}")?
         let wide = "\"$text${pair.0}a\""
-        assert_format("fn f(){call($wide)}", "fn f() {\n  call(\n    $wide\n  )\n}")?
-        let comment = std.text.repeat("v", 67 - pair.1)
-        assert_format("fn f(){call(a) // $comment${pair.0}\n}", "fn f() {\n  call(a) // $comment${pair.0}\n}")?
-        assert_format("fn f(){call(a) // $comment${pair.0}x\n}", "fn f() {\n  call(\n    a\n  ) // $comment${pair.0}x\n}")?
+        assert_format("fn f(){call($wide)}", "fn f() {\n    call(\n        $wide\n    )\n}")?
+        let comment = std.text.repeat("v", 65 - pair.1)
+        assert_format("fn f(){call(a) // $comment${pair.0}\n}", "fn f() {\n    call(a) // $comment${pair.0}\n}")?
+        assert_format("fn f(){call(a) // $comment${pair.0}x\n}", "fn f() {\n    call(\n        a\n    ) // $comment${pair.0}x\n}")?
     }
 }
 
 test "format packs short explicit array items and leaves hard separators alone" {
-    let first = "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
-    let second = "21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31"
+    let first = "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19"
+    let second = "20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31"
     let src = "fn f(){[$first, $second]}"
     let complex = format_source("fn f(){[$first, $second, g(1)]}")?
-    assert complex.contains("0,\n    1,") && format_source(complex)? == complex
-    assert_format(src, "fn f() {\n  [\n    $first,\n    $second,\n  ]\n}")?
+    assert complex.contains("0,\n        1,") && format_source(complex)? == complex
+    assert_format(src, "fn f() {\n    [\n        $first,\n        $second,\n    ]\n}")?
     assert format_document(src, false, .Explain)?.explanation.contains("list packed rows")
-    assert_format("fn f(){[1, // note\n2,3]}", "fn f() {\n  [\n    1, // note\n    2,\n    3,\n  ]\n}")?
-    assert_format("fn f(){[1\n2\n3]}", "fn f() {\n  [\n    1\n    2\n    3\n  ]\n}")?
+    assert_format("fn f(){[1, // note\n2,3]}", "fn f() {\n    [\n        1, // note\n        2,\n        3,\n    ]\n}")?
+    assert_format("fn f(){[1\n2\n3]}", "fn f() {\n    [\n        1\n        2\n        3\n    ]\n}")?
 }
 
 test "format expands dense siblings and else if ladders inside calls" {
     assert_format("fn f(){use_it(if a{1}else if b{2}else{3})}",
-        "fn f() {\n  use_it(\n    if a {\n      1\n    } else if b {\n      2\n    } else {\n      3\n    }\n  )\n}")?
+        "fn f() {\n    use_it(\n        if a {\n            1\n        } else if b {\n            2\n        } else {\n            3\n        }\n    )\n}")?
     assert format_document("fn f(){if a{1}else if b{2}else{3}}", false, .Explain)?.explanation.contains("conditional multiline (else if ladder)")
     assert format_document("fn f(){if a{1}else{2}}", false, .Explain)?.explanation.contains("conditional inline (needs")
     let src = "fn f(){draw(Point{x:first_value,y:second_value},Point{x:third_value,y:last})}"
     let result = format_document(src, false, .Explain)?
-    assert result.text.contains("draw(\n    Point { x: first_value, y: second_value },\n    Point")
+    assert result.text.contains("draw(\n        Point { x: first_value, y: second_value },\n        Point")
     assert result.explanation.contains("multiple nested groups")
     assert format_source(result.text)? == result.text
     for size in [55u64, 56u64, 57u64] {
@@ -671,12 +671,12 @@ test "format expands dense siblings and else if ladders inside calls" {
         assert text.contains("draw(\n") == (size > 56)
         assert format_source(text)? == text
     }
-    assert_format("fn f(){draw(a(x),b(y))}", "fn f() {\n  draw(a(x), b(y))\n}")?
+    assert_format("fn f(){draw(a(x),b(y))}", "fn f() {\n    draw(a(x), b(y))\n}")?
 }
 
 test "format separates declarations before docs and preserves the Markdown payload" {
     let src = "namespace demo\n///Title\n/// \n///- item\n///   nested\n///```\n///    code  \n///```\n@inline fn a(){1}fn b(){2}"
-    let want = "namespace demo\n\n/// Title\n///\n/// - item\n///   nested\n/// ```\n///    code  \n/// ```\n@inline\nfn a() {\n  1\n}\n\nfn b() {\n  2\n}"
+    let want = "namespace demo\n\n/// Title\n///\n/// - item\n///   nested\n/// ```\n///    code  \n/// ```\n@inline\nfn a() {\n    1\n}\n\nfn b() {\n    2\n}"
     assert_format(src, want)?
     assert_format("fn a(){} // a\n// b\nfn b(){}", "fn a() {} // a\n\n// b\nfn b() {}")?
     assert_format("const A:u64=1\nconst B:u64=2", "const A: u64 = 1\nconst B: u64 = 2")?
@@ -685,11 +685,11 @@ test "format separates declarations before docs and preserves the Markdown paylo
 test "format excludes exactly one parsed declaration including its docs and attributes" {
     let item = "  ///Keep\r\n  @inline fn f( ) { \r\n  put(1,2)  \r\n  }"
     let src = "// fmt: skip\r\n$item\r\nfn g(){2}"
-    assert_format(src, "// fmt: skip\r\n$item\r\n\r\nfn g() {\r\n  2\r\n}\r\n")?
+    assert_format(src, "// fmt: skip\r\n$item\r\n\r\nfn g() {\r\n    2\r\n}\r\n")?
     assert format_items(src, 35, 37)? is .None
     assert format_document(src, false, .Explain)?.explanation.contains("declaration unchanged (// fmt: skip)")
     for prefix in ["// fmt: skip next\n", "// fmt: skip\n\n", "fn x(){} // fmt: skip\n", "fn x(){\"// fmt: skip\"}\n"] {
-        assert format_source("${prefix}fn g(){2}")?.contains("fn g() {\n  2\n}")
+        assert format_source("${prefix}fn g(){2}")?.contains("fn g() {\n    2\n}")
     }
     assert (try format_source("// fmt: skip\nfn bad(){")).is_err()
 }
@@ -722,26 +722,26 @@ test "format measures the attached comment through wrappers and ignores impossib
     for line in empty.text.split("\n") { assert line.len() <= 80 }
     let long = std.text.repeat("x", 90)
     for expr in ["x = x + 1", "foo(a, b)"] {
-        assert_format("fn f(){$expr // $long\n}", "fn f() {\n  $expr // $long\n}")?
+        assert_format("fn f(){$expr // $long\n}", "fn f() {\n    $expr // $long\n}")?
     }
 }
 
 test "format measures receiver segments independently across a comment" {
     let src = "fn f(){let result = client.get().read() // keep\n.with_configuration(settings).fetch().finish()}"
-    assert_format(src, "fn f() {\n  let result = client.get().read() // keep\n    .with_configuration(settings).fetch().finish()\n}")?
+    assert_format(src, "fn f() {\n    let result = client.get().read() // keep\n        .with_configuration(settings).fetch().finish()\n}")?
     let report = format_document(src, false, .Explain)?.explanation
     assert report.contains("receiver chain fits") && !report.contains("receiver chain wrap")
 }
 
 test "format uses parser roles for contextual indexes and packs signed array atoms" {
     assert_format("fn f(){view [nl+2]\nlet y=defer[0]\ndefer [0]\nview[1..3]\nreturn [1,2]}",
-        "fn f() {\n  view[nl + 2]\n  let y = defer[0]\n  defer [0]\n  view[1..3]\n  return [1, 2]\n}")?
-    let first = "-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16, -17"
-    let more = "-18, -19, -20"
-    assert_format("fn f(){[$first, $more]}", "fn f() {\n  [\n    $first,\n    $more,\n  ]\n}")?
-    assert_format("fn f(){[1\n-2\n-3]}", "fn f() {\n  [\n    1\n    -2\n    -3\n  ]\n}")?
+        "fn f() {\n    view[nl + 2]\n    let y = defer[0]\n    defer [0]\n    view[1..3]\n    return [1, 2]\n}")?
+    let first = "-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16"
+    let more = "-17, -18, -19, -20"
+    assert_format("fn f(){[$first, $more]}", "fn f() {\n    [\n        $first,\n        $more,\n    ]\n}")?
+    assert_format("fn f(){[1\n-2\n-3]}", "fn f() {\n    [\n        1\n        -2\n        -3\n    ]\n}")?
     for atom in ["-123456789012", "-f()", "-x"] {
-        assert format_source("fn f(){[$first, $atom]}")?.contains("-1,\n    -2,")
+        assert format_source("fn f(){[$first, $more, $atom]}")?.contains("-1,\n        -2,")
     }
 }
 
@@ -750,52 +750,52 @@ test "format breaks before a long guard and separates wrapped control headers" {
     let cond = "d.path_view_slot[blood.Ordinal.index(h0)] is Option.Some"
     let src = "fn f(){match x{$pattern if $cond => {ok()}}}"
     let text = format_source(src)?
-    assert text.contains("$pattern\n      if $cond => {")
+    assert text.contains("$pattern\n            if $cond => {")
     assert format_source(text)? == text
     assert format_source("fn f(){match x{y if ok(y)=>y}}")?.contains("y if ok(y) => y")
     let name = std.text.repeat("s", 39)
     for head in ["if", "while", "for item in", "match"] {
         let body = if head == "match" { "_ => 1" } else { "work()" }
         let long = format_source("fn f(){$head call($name,$name){$body}}")?
-        assert long.contains(")\n  {") && format_source(long)? == long
+        assert long.contains(")\n    {") && format_source(long)? == long
         assert format_source("fn f(){$head call(x){$body}}")?.contains("call(x) {")
     }
 }
 
 test "format ends a control header at its own brace before conditional suffixes" {
     let src = "pub fn pick(a:bool,b:bool)->u64{if a {[1u64]} else if b {[2u64]} else {[3u64]}[0]}"
-    assert_format(src, "pub fn pick(a: bool, b: bool) -> u64 {\n  if a {\n    [1u64]\n  } else if b {\n    [2u64]\n  } else {\n    [3u64]\n  }[0]\n}")?
+    assert_format(src, "pub fn pick(a: bool, b: bool) -> u64 {\n    if a {\n        [1u64]\n    } else if b {\n        [2u64]\n    } else {\n        [3u64]\n    }[0]\n}")?
     let choice = "if a {b} else if c {d} else {e}"
-    let body = "  if a {\n    b\n  } else if c {\n    d\n  } else {\n    e\n  }"
-    for suffix in ["[0]", "(1)", "?", ";", " ?? 1", " + 1", ".field", " catch {\n    _ => 1,\n  }"] {
+    let body = "    if a {\n        b\n    } else if c {\n        d\n    } else {\n        e\n    }"
+    for suffix in ["[0]", "(1)", "?", ";", " ?? 1", " + 1", ".field", " catch {\n        _ => 1,\n    }"] {
         let input = "fn t(){${choice}$suffix}"
         assert_format(input, "fn t() {\n$body$suffix\n}")?
         assert !format_document(input, false, .Explain)?.explanation.contains("body on new line")
     }
     for input in ["call($choice,other)", "R{x:$choice,y:other}", "match x{a=>$choice,b=>other}"] {
         let result = format_document("fn f(){$input}", false, .Explain)?
-        assert result.text.contains("},\n") && !result.text.contains("\n    ,")
+        assert result.text.contains("},\n") && !result.text.contains("\n        ,")
         assert !result.explanation.contains("Final layout")
         assert format_source(result.text)? == result.text
     }
     let name = std.text.repeat("s", 39)
     let long = format_document("fn f(){if call($name,$name){x}else{y}}", false, .Explain)?
-    assert long.text.contains(")\n  {\n    x\n  } else {")
+    assert long.text.contains(")\n    {\n        x\n    } else {")
     assert long.explanation.contains("body on new line (multiline header)")
-    assert_format("fn f(){if call(x){x}else{y}}", "fn f() {\n  if call(x) { x } else { y }\n}")?
+    assert_format("fn f(){if call(x){x}else{y}}", "fn f() {\n    if call(x) { x } else { y }\n}")?
 }
 
 test "format keeps receiver continuations aligned across comments on either side of a dot" {
-    let tail = ".has_effective_permission_for_workspace(user, workspace, action)"
+    let tail = ".has_effective_permission_in_project(user, workspace, action)"
     let src = "fn f(){match x{a if b.c() // checked\n.permissions()$tail=>v}}"
-    assert_format(src, "fn f() {\n  match x {\n    a\n      if b.c() // checked\n      .permissions()\n      $tail => v,\n  }\n}")?
+    assert_format(src, "fn f() {\n    match x {\n        a\n            if b.c() // checked\n            .permissions()\n            $tail => v,\n    }\n}")?
     let after = "fn f(){let y=client.get(). // keep\nread().with_configuration(settings).fetch().finish()}"
-    assert_format(after, "fn f() {\n  let y = client.get(). // keep\n    read().with_configuration(settings).fetch().finish()\n}")?
+    assert_format(after, "fn f() {\n    let y = client.get(). // keep\n        read().with_configuration(settings).fetch().finish()\n}")?
     assert !format_document(after, false, .Explain)?.explanation.contains("receiver chain wrap")
 }
 
 test "format counts expanded parents and checks the closing line of compact wrappers" {
-    let note = "// ${std.text.repeat("x", 73)}"
+    let note = "// ${std.text.repeat("x", 71)}"
     for pair in [("if c {", "} else {d()}"), ("if c {", "}"), ("[", "]"), ("R{x:", "}"), ("call({x =>", "})"), ("match x{_=>", "}")] {
         let input = "fn f(){${pair.0}foo(a,b) $note\n${pair.1}}"
         let result = format_document(input, false, .Explain)?
@@ -803,33 +803,55 @@ test "format counts expanded parents and checks the closing line of compact wrap
         assert result.explanation.contains("allow overflow (attached comment cannot fit)")
         assert format_source(result.text)? == result.text
     }
-    let shorter = "// ${std.text.repeat("x", 72)}"
-    assert_format("fn f(){f(g(x)) $shorter\n}", "fn f() {\n  f(g(\n    x\n  )) $shorter\n}")?
+    let shorter = "// ${std.text.repeat("x", 70)}"
+    assert_format("fn f(){f(g(x)) $shorter\n}", "fn f() {\n    f(g(\n        x\n    )) $shorter\n}")?
     let input = "fn f(){f(g(x)) $note\n}"
-    assert_format(input, "fn f() {\n  f(\n    g(x)\n  ) $note\n}")?
+    assert_format(input, "fn f() {\n    f(\n        g(x)\n    ) $note\n}")?
     assert !format_document(input, false, .Explain)?.explanation.contains("wrap inner call")
 }
 
 test "format distinguishes contextual calls from keywords introducing grouped values" {
     assert_format("fn f(){for x in [1,2] {}; for x in (xs) {}; errdefer [0]}",
-        "fn f() {\n  for x in [1, 2] {};\n  for x in (xs) {};\n  errdefer [0]\n}")?
+        "fn f() {\n    for x in [1, 2] {};\n    for x in (xs) {};\n    errdefer [0]\n}")?
     for name in ["view", "defer", "errdefer", "is", "in"] {
-        assert_format("fn f(){let y=$name(1);let z=$name[0]}", "fn f() {\n  let y = $name(1);\n  let z = $name[0]\n}")?
+        assert_format("fn f(){let y=$name(1);let z=$name[0]}", "fn f() {\n    let y = $name(1);\n    let z = $name[0]\n}")?
     }
 }
 
 test "format fits attached comments with the comma on the closing line" {
-    let note = "// ${std.text.repeat("x", 70)}"
+    let note = "// ${std.text.repeat("x", 66)}"
     for suffix in ["]", "next]"] {
         for comma in [",", ""] {
             if comma == "" && suffix != "]" { continue }
             let src = "fn f(){[foo(a,b)$comma $note\n$suffix}"
             let out = format_source(src)?
-            assert out.contains("    ), $note\n") && format_source(out)? == out
+            assert out.contains("        ), $note\n") && format_source(out)? == out
             for line in out.lines() { assert line.len() <= 80 }
             let over = format_document("fn f(){[foo(a,b)$comma ${note}x\n$suffix}", false, .Explain)?
-            assert over.text.contains("    foo(a, b), ${note}x\n")
+            assert over.text.contains("        foo(a, b), ${note}x\n")
             assert over.explanation.contains("allow overflow (attached comment cannot fit)")
         }
+    }
+}
+
+test "format budgets an empty body and its comment with the effect clause" {
+    for suffix in ["", " // note"] {
+        let tail = " needs { Fs } {}$suffix"
+        let name = std.text.repeat("f", 80 - "fn ()".len() - tail.len())
+        assert_format("fn $name()$tail", "fn $name()$tail")?
+        let result = format_document("fn ${name}f()$tail", false, .Explain)?
+        assert result.text == "fn ${name}f()\n    needs { Fs }\n{}$suffix\n"
+        assert result.explanation.contains("effect needs continuation")
+        assert format_source(result.text)? == result.text
+    }
+}
+
+test "format explains the same wrapper suffix it budgets at four spaces" {
+    let note = "// ${std.text.repeat("x", 70)}"
+    for comma in ["", ","] {
+        let result = format_document("fn f(){f(g(x)$comma) $note\n}", false, .Explain)?
+        assert result.explanation.contains("call wrap inner call (needs 79 columns, 74 available after column 6)")
+        assert result.text == "fn f() {\n    f(g(\n        x\n    )) $note\n}\n"
+        assert format_source(result.text)? == result.text
     }
 }
