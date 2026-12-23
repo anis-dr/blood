@@ -71,6 +71,19 @@ pub fn lex_script_start(bytes: [u8]) -> u64 {
     std.bytes.find_byte2(bytes, start + 2u64, bytes.len, 10u8, 13u8)
 }
 
+/// Dispatch unnamed input by its first word without tokenizing the file
+/// twice. The selected parser still checks the entire source, including docs.
+pub fn lex_first_word(src: str) -> str {
+    let at = lex_script_start(src)
+    loop {
+        let (lo, _) = lex_skip(src, at)
+        if !src[lo..src.len()].starts_with("///") {
+            return src[lo..lex_word_end(src, lo)].clone()
+        }
+        at = std.bytes.find_byte2(src, lo + 3, src.len(), '\n', '\r')
+    }
+}
+
 priv fn lex_doc_push(src: str, lo: u64, hi: u64, sp: TextSpan, newline: bool, first_tok: bool, keep_doc_text: bool, mut docs: Vec<SurfaceDoc>) fails { Rejected } {
     if !first_tok && !newline { fail parse_gap(sp.lo, "doc must start on its own line") }
     docs.push(SurfaceDoc { text: if keep_doc_text { src[lo..hi].clone() } else { "" }, span: sp, target: 0u32 })

@@ -87,3 +87,17 @@ test "fmt emits portable patch labels or refuses ambiguous paths" {
         }
     }
 }
+
+test "fmt stdin skips script and doc lines for dispatch but validates the complete input" {
+    let bom = std.text.from_scalar(0xfeff)
+    let header = "${bom}#!/usr/bin/env blood\r\n// generated\r\n/// docs\r\n"
+    for sample in ["Package{name:\"demo\"}", "Workspace{members:[]}", "fn f(){Flag.Empty<u8>\nis .Empty}", "fn f(){both(count\n < limit,size > (limit+1))}"] {
+        let src = "$header$sample"
+        let (out, code) = fmt_text("-", src, .Commit, false)
+        assert code == 0 && out.starts_with(header)
+        assert fmt_text("-", out, .DryRun, false).1 == 0
+    }
+    for sample in ["Package{unknown:42}", "Workspace{members:42}", "fn f(){", ""] {
+        assert fmt_text("-", "$header$sample", .Commit, false).1 == 2
+    }
+}

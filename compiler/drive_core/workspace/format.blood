@@ -11,14 +11,10 @@ pub fn format_file(path: str, src: str) -> str fails { blood.Rejected } {
     if src.len() > blood.print.FORMAT_MAX_BYTES { fail blood.parse_gap(0, "source exceeds format byte limit") }
     let name = std.path.file_name(path) ?? ""
     if path == "-" {
-        for token in blood.parse_lex(src)? {
-            if token.kind is .Doc { continue }
-            name = match src[token.span.lo.to_u64()..token.span.hi.to_u64()] {
-                "Package" => "package.blood"
-                "Workspace" => "workspace.blood"
-                _ => ""
-            }
-            break
+        name = match blood.lex_first_word(src) {
+            "Package" => "package.blood"
+            "Workspace" => "workspace.blood"
+            _ => ""
         }
     }
     if !is_manifest_name(name) { return blood.print.format_source(src)? }
