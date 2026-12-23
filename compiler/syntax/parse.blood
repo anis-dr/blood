@@ -375,7 +375,33 @@ pub fn parse_scoped(src: str, inherited: str) -> Surface fails { Rejected } {
 /// refusal) and `scratch.surface` (when recycled via [[parse_scratch_recycle]] or on refusal),
 /// and honoring `scratch.keep_doc_text`.
 pub fn parse_scoped_with_scratch(src: str, inherited: str, mut scratch: ParseScratch) -> Surface fails { Rejected } {
-    try { parse_scoped_body_with(src, inherited, mut scratch)? } catch { Rejected { diags } => fail parse_widen_sites(src, diags) }
+    try { parse_scoped_body_with(src, inherited, mut scratch, false)? } catch { Rejected { diags } => fail parse_widen_sites(src, diags) }
+}
+
+/// A physical lexer token. Read its spelling from the original source span:
+/// take_token can move long text out of the cursor, and angle tails exist
+/// only on the cursor, never as separate source tokens.
+@derive(Copy)
+pub struct SourceToken { pub kind: Tok, pub span: TextSpan, pub newline: bool }
+
+/// Parse once and retain the source order of parse_lex, including docs and End.
+pub fn parse_with_tokens(src: str) -> (Surface, Vec<SourceToken>) fails { Rejected } {
+    let scratch = parse_scratch_new()
+    let tree = try { parse_scoped_body_with(src, "", mut scratch, true)? } catch {
+        Rejected { diags } => fail parse_widen_sites(src, diags)
+    }
+    let tokens = Vec.with_capacity<SourceToken>(scratch.tokens.len() + tree.docs.len())
+    let doc = 0u64
+    for t in scratch.tokens {
+        while doc < tree.docs.len() && tree.docs[doc].span.lo < t.span.lo {
+            // A doc must start a line, except at the very start of a file.
+            let newline = !tokens.is_empty() || lex_skip(src, lex_script_start(src)).1
+            tokens.push(SourceToken { kind: .Doc, span: tree.docs[doc].span, newline })
+            doc += 1
+        }
+        tokens.push(SourceToken { kind: t.kind, span: t.span, newline: t.newline })
+    }
+    (tree, tokens)
 }
 
 /// A refusal names a byte; at a token's start that byte is the token's, so the snippet underlines
@@ -466,7 +492,7 @@ priv fn parse_check_src_len(len: u64) fails { Rejected } {
 }
 
 /// A body parsed on its own, so `parse_scoped_with_scratch` widens every refusal it raises.
-priv fn parse_scoped_body_with(src: str, inherited: str, mut scratch: ParseScratch) -> Surface fails { Rejected } {
+priv fn parse_scoped_body_with(src: str, inherited: str, mut scratch: ParseScratch, retain_tokens: bool) -> Surface fails { Rejected } {
     parse_check_src_len(src.len)?
     let tree = parse_scratch_take_surface(mut scratch, src.len)
     let tokens = std.mem.take(mut scratch.tokens)
@@ -514,7 +540,8 @@ priv fn parse_scoped_body_with(src: str, inherited: str, mut scratch: ParseScrat
     } catch {
         Rejected { diags } => Option<Vec<Diag>>.Some(diags)
     }
-    parse_scratch_keep_vec(mut scratch.tokens, move c.tokens, PARSE_SCRATCH_MAX_TOKENS)
+    if retain_tokens && err is .None { scratch.tokens = move c.tokens }
+    else { parse_scratch_keep_vec(mut scratch.tokens, move c.tokens, PARSE_SCRATCH_MAX_TOKENS) }
     parse_scratch_keep_vec(mut scratch.binds, move c.binds, PARSE_SCRATCH_MAX_BINDS)
     if err is Option.Some(diags) {
         parse_scratch_recycle(mut scratch, move tree)

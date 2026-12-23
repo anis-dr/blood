@@ -1,21 +1,35 @@
 namespace blood.print
 
-/// First token starting at or after a parser offset. End is a sentinel.
-priv fn token_at(ts: [blood.LexToken], offset: u32) -> u64 {
-    let lo = 0u64
-    let hi = ts.len - 1
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if ts[mid].span.lo < offset { lo = mid + 1 } else { hi = mid }
+/// Each 64-byte block counts the tokens before it and marks the bytes
+/// where tokens start. Counting starts strictly before an offset gives the
+/// first token at or after it, even inside a literal or a comment-only gap.
+@derive(Copy)
+priv struct TokenBlock { priv first: u64, priv starts: u64 }
+
+priv fn token_index(ts: [blood.SourceToken]) -> Vec<TokenBlock> {
+    let blocks = Vec.with_capacity<TokenBlock>(ts[ts.len - 1].span.lo.to_u64() / 64 + 1)
+    for i in 0..ts.len {
+        let at = ts[i].span.lo.to_u64()
+        let block = at / 64
+        compiler.grow_to(mut blocks, block + 1, TokenBlock { first: i, starts: 0 })
+        blocks[block].starts |= 1u64 << (at % 64)
     }
-    lo
+    blocks
+}
+
+@inline
+priv fn token_at(index: [TokenBlock], offset: u32) -> u64 {
+    let at = offset.to_u64()
+    let block = index[at / 64]
+    let before = (1u64 << (at % 64)) - 1
+    block.first + (block.starts & before).popcount()
 }
 
 /// Map each original token to its exact output spelling. Only the commas the
 /// renderer emitted at known list boundaries may be absent from the input.
-priv fn same_syntax(src: str, ts: [blood.LexToken], a: blood.Surface, out: str, next: [blood.LexToken], commas: [u32], b: blood.Surface) -> bool {
+priv fn same_syntax(src: str, ts: [blood.SourceToken], index: [TokenBlock], a: blood.Surface, out: str, next: [blood.SourceToken], commas: [u32], b: blood.Surface) -> bool {
     if ts.len + commas.len != next.len { return false }
-    let mapped: Vec<blood.TextSpan> = []
+    let mapped = Vec.with_capacity<blood.TextSpan>(ts.len)
     let added = 0u64
     for i in 0..ts.len {
         let t = next[i + added]
@@ -29,14 +43,14 @@ priv fn same_syntax(src: str, ts: [blood.LexToken], a: blood.Surface, out: str, 
     if added != commas.len || a.docs.len() != b.docs.len() || a.exprs.len() != b.exprs.len()
         || a.types.len() != b.types.len() || a.pats.len() != b.pats.len() || a.scopes.len() != b.scopes.len() { return false }
     for i in 0..a.docs.len() {
-        if mapped[token_at(ts, a.docs[i].target)].lo != b.docs[i].target { return false }
+        if mapped[token_at(index, a.docs[i].target)].lo != b.docs[i].target { return false }
     }
     // The parser emits children in arena order. Compare each node's kind
     // and token interval, including synthetic nodes and interpolation holes.
     for i in 0..a.exprs.len() {
         let x = a.exprs[i]
         let y = b.exprs[i]
-        if std.EnumTag.tag(x.kind) != std.EnumTag.tag(y.kind) || !same_span(ts, mapped, x.span, y.span) { return false }
+        if std.EnumTag.tag(x.kind) != std.EnumTag.tag(y.kind) || !same_span(ts, index, mapped, x.span, y.span) { return false }
         match x.kind {
             .Call { args, .. } | .DotCall { args, .. } => match y.kind {
                 .Call { args: other, .. } | .DotCall { args: other, .. } => {
@@ -51,33 +65,33 @@ priv fn same_syntax(src: str, ts: [blood.LexToken], a: blood.Surface, out: str, 
         }
     }
     for i in 0..a.types.len() {
-        if std.EnumTag.tag(a.types[i].kind) != std.EnumTag.tag(b.types[i].kind) || !same_span(ts, mapped, a.types[i].span, b.types[i].span) { return false }
+        if std.EnumTag.tag(a.types[i].kind) != std.EnumTag.tag(b.types[i].kind) || !same_span(ts, index, mapped, a.types[i].span, b.types[i].span) { return false }
     }
     for i in 0..a.pats.len() {
-        if std.EnumTag.tag(a.pats[i].kind) != std.EnumTag.tag(b.pats[i].kind) || !same_span(ts, mapped, a.pats[i].span, b.pats[i].span) { return false }
+        if std.EnumTag.tag(a.pats[i].kind) != std.EnumTag.tag(b.pats[i].kind) || !same_span(ts, index, mapped, a.pats[i].span, b.pats[i].span) { return false }
     }
-    same_items(ts, mapped, a.items, b.items) && same_items(ts, mapped, a.members, b.members)
+    same_items(ts, index, mapped, a.items, b.items) && same_items(ts, index, mapped, a.members, b.members)
 }
 
-priv fn same_items(ts: [blood.LexToken], mapped: [blood.TextSpan], a: [blood.SurfaceItem], b: [blood.SurfaceItem]) -> bool {
+priv fn same_items(ts: [blood.SourceToken], index: [TokenBlock], mapped: [blood.TextSpan], a: [blood.SurfaceItem], b: [blood.SurfaceItem]) -> bool {
     if a.len != b.len { return false }
     for i in 0..a.len {
-        if std.EnumTag.tag(a[i].kind) != std.EnumTag.tag(b[i].kind) || !same_span(ts, mapped, a[i].span, b[i].span) { return false }
+        if std.EnumTag.tag(a[i].kind) != std.EnumTag.tag(b[i].kind) || !same_span(ts, index, mapped, a[i].span, b[i].span) { return false }
     }
     true
 }
 
 /// Start offsets bind right and ends bind left, even when formerly adjacent
 /// tokens separate. Empty blocks and implicit tails point at the closing brace.
-priv fn same_span(ts: [blood.LexToken], mapped: [blood.TextSpan], a: blood.TextSpan, b: blood.TextSpan) -> bool {
-    let start = token_at(ts, a.lo)
+priv fn same_span(ts: [blood.SourceToken], index: [TokenBlock], mapped: [blood.TextSpan], a: blood.TextSpan, b: blood.TextSpan) -> bool {
+    let start = token_at(index, a.lo)
     // A synthetic node can also be anchored at the end of its operand
     // (e.g. the parser's inclusive bound for 0..=n).
     if a.lo == a.hi && start > 0 && ts[start - 1].span.hi == a.lo && mapped[start - 1].hi == b.lo { return b.lo == b.hi }
     let first = if ts[start].span.lo > a.lo && start > 0 { start - 1 } else { start }
     if a.lo < ts[first].span.lo || mapped[first].lo + (a.lo - ts[first].span.lo) != b.lo { return false }
     if a.lo == a.hi { return b.lo == b.hi }
-    let end = token_at(ts, a.hi)
+    let end = token_at(index, a.hi)
     if end > 0 && ts[end - 1].span.hi >= a.hi && mapped[end - 1].lo + (a.hi - ts[end - 1].span.lo) == b.hi { return true }
     ts[end].span.lo == a.hi && mapped[end].lo == b.hi
 }

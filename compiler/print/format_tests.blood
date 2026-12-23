@@ -117,5 +117,28 @@ test "format breaks only the operators belonging to each chain" {
 test "format compares syntax even when both versions parse" {
     let a = "fn f() { apply(a\n-1) }"
     let b = "fn f() { apply(a -1) }"
-    assert !same_syntax(a, blood.parse_lex(a)?, blood.parse(a)?, b, blood.parse_lex(b)?, [], blood.parse(b)?)
+    let (before, ts) = blood.parse_with_tokens(a)?
+    let (after, next) = blood.parse_with_tokens(b)?
+    assert !same_syntax(a, ts, token_index(ts), before, b, next, [], after)
+}
+
+test "format token index finds the next token across gaps, long tokens and block boundaries" {
+    let gap = std.text.repeat(" ", 130)
+    let body = std.text.repeat("🩸", 40)
+    for src in ["", gap.clone(), "${gap}fn f() { \"$body\" }", "fn f() { // $body\n1 }"] {
+        let (_, ts) = blood.parse_with_tokens(src)?
+        let index = token_index(ts)
+        let expected = 0u64
+        for offset in 0..src.len() + 1 {
+            if ts[expected].span.lo.to_u64() < offset { expected += 1 }
+            assert token_at(index, offset.to_u32()) == expected
+        }
+    }
+}
+
+test "format fits Unicode literals by scalar count at the column limit" {
+    let fit = std.text.repeat("é", 63)
+    let over = "${fit}🩸"
+    assert_format("fn f(){draw(\"$fit\",value)\ndraw(\"$over\",value)}",
+        "fn f() {\n  draw(\"$fit\", value)\n  draw(\n    \"$over\",\n    value,\n  )\n}")?
 }

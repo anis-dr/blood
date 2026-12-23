@@ -23,23 +23,20 @@ priv fn push_source(mut out: SourceLayout, depth: u64, text: str) fails { blood.
     }
     for i in 0..depth { out.text.push("  ") }
     out.text.push(text)
-    out.column += depth * 2 + std.text.char_count(text)
 }
 
 priv fn format_bounded(src: str, limit: u64) -> str fails { blood.Rejected } {
     if src.len() > limit { fail blood.parse_gap(0, "source exceeds format byte limit") }
     let current = src.clone()
-    let tree = blood.parse(current)?
-    let ts = blood.parse_lex(current)?
+    let (tree, ts) = blood.parse_with_tokens(current)?
     // An inserted separator can push an enclosing expression over the
     // margin. Only publish a fixed point, with a bounded amount of work.
     for pass in 0..3 {
-        let plan = layout_groups(ts, tree)
-        let out = render_source(current, ts, mut plan, limit)?
+        let index = token_index(ts)
+        let out = render_source(current, ts, tree, index, limit)?
         if out.text == current { return out.text }
-        let after = blood.parse(out.text)?
-        let next = blood.parse_lex(out.text)?
-        if !same_syntax(current, ts, tree, out.text, next, out.commas, after) {
+        let (after, next) = blood.parse_with_tokens(out.text)?
+        if !same_syntax(current, ts, index, tree, out.text, next, out.commas, after) {
             fail blood.parse_gap(0, "formatting would change syntax")
         }
         current = move out.text
@@ -49,7 +46,8 @@ priv fn format_bounded(src: str, limit: u64) -> str fails { blood.Rejected } {
     fail blood.parse_gap(0, "source layout did not stabilize")
 }
 
-priv fn render_source(src: str, ts: [blood.LexToken], mut plan: Vec<LayoutToken>, limit: u64) -> SourceLayout fails { blood.Rejected } {
+priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64) -> SourceLayout fails { blood.Rejected } {
+    let plan = layout_groups(src, index, ts, tree)
     let out = SourceLayout { text: std.text.with_capacity(src.len()), limit }
     let first = blood.lex_script_start(src)
     let prev = first
@@ -67,19 +65,23 @@ priv fn render_source(src: str, ts: [blood.LexToken], mut plan: Vec<LayoutToken>
         }
         let lo = t.span.lo.to_u64()
         let hi = t.span.hi.to_u64()
-        let join = i > 0 && t.newline && ((ts[i - 1].text == "}" && t.text == "else")
-            || (plan[i - 1].binary && plan[i - 1].line && (ts[i - 1].text == "&&" || ts[i - 1].text == "||")))
+        let join = i > 0 && t.newline && ((ts[i - 1].kind is blood.Tok.Punct { p: .RBrace } && t.kind is blood.Tok.Keyword { k: .Else })
+            || (plan[i - 1].binary && plan[i - 1].line && (ts[i - 1].kind is blood.Tok.Punct { p: .And | .Or })))
             && !src[prev..lo].contains("//")
         let line = !join && push_gap(mut out, src, prev, lo, depth + hanging.len(), i == 0)?
         if t.kind is .End { break }
         if closing && depth > 0 { depth -= 1 }
+        // The flat prefix already includes any space before this token.
+        let columns = plan[i].flat - (if i == 0 { 0 } else { plan[i - 1].flat })
         if line || plan[i].line {
             if !line { push_source(mut out, 0, eol)? }
-            out.column = 0
-            let end = plan[i].until
+            let end = plan[i].until.to_u64()
             if end > i && (hanging.is_empty() || end < hanging[hanging.len() - 1].0) { hanging.push((end, depth)) }
+            out.column = (depth + hanging.len()) * 2 + columns
+            if plan[i].space { out.column -= 1 }
             push_source(mut out, depth + hanging.len(), src[lo..hi])?
         } else {
+            out.column += columns
             if plan[i].space { push_source(mut out, 0, " ")? }
             push_source(mut out, 0, src[lo..hi])?
         }
@@ -89,14 +91,15 @@ priv fn render_source(src: str, ts: [blood.LexToken], mut plan: Vec<LayoutToken>
             .Conditional { end } => layout_choice(ts, mut plan, i, end, out.column)
             _ => ()
         }
-        if step.chain_end > i { layout_chain(ts, mut plan, i, step.chain_end, out.column, false) }
-        if step.logical_end > i { layout_chain(ts, mut plan, i, step.logical_end, out.column, true) }
-        if plan[i].mate > i {
+        if step.chain_end.to_u64() > i { layout_chain(ts, mut plan, i, step.chain_end.to_u64(), out.column, false) }
+        if step.logical_end.to_u64() > i { layout_chain(ts, mut plan, i, step.logical_end.to_u64(), out.column, true) }
+        if plan[i].mate.to_u64() > i {
             layout_group(ts, mut plan, i, out.column)
             depth += 1
         }
         if plan[i].comma {
             push_source(mut out, 0, ",")?
+            out.column += 1
             out.commas.push(i.to_u32())
         }
         prev = hi
