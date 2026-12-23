@@ -1,9 +1,14 @@
 namespace blood.print
 
 /// Count the main layout walk, including the pass that establishes stability.
-/// Measure allocations around a separate, complete, verified format call.
+/// The native counters include parsing, layout, emission and verification.
 test "format work counts" {
     provide { std.sys.Host } {
+        let out = format_document("fn f(){g(1,2)}", false, .Source)?
+        assert out.text == "fn f() {\n  g(1, 2)\n}\n"
+        // Thirteen tokens including EOF. Each pass evaluates the
+        // function header, parameter list, body and nested call.
+        assert out.work.passes == 2 && out.work.visits == 26 && out.work.evaluations == 8
         let .Some(list) = std.sys.Env.var("BLOOD_FORMAT_SAMPLE") else { return }
         let files = 0u64
         let passes = 0u64
@@ -18,24 +23,14 @@ test "format work counts" {
             let src = std.sys.Fs.read_text(path)?
             let count = std.perf.heap_allocs()
             let size = std.perf.heap_bytes()
-            let expected = format_source(src)?
+            let result = format_document(src, false, .Source)?
             allocs += std.perf.heap_allocs() - count
             bytes += std.perf.heap_bytes() - size
             files += 1
-            let eol = if src.contains("\r\n") { "\r\n" } else if src.contains("\r") && !src.contains("\n") { "\r" } else { "\n" }
-            let current = src.clone()
-            let stable = false
-            for pass in 0..5 {
-                let (tree, ts) = parse_source(current, false)?
-                let result = render_source(current, ts, tree, token_index(ts), FORMAT_MAX_BYTES, eol, false)?
-                passes += 1
-                visits += result.visits
-                groups += result.evaluations
-                if pass == 2 { extra += 1 }
-                if result.text == current { stable = true; break }
-                current = move result.text
-            }
-            assert stable && current == expected
+            passes += result.work.passes
+            visits += result.work.visits
+            groups += result.work.evaluations
+            if result.work.passes > 2 { extra += 1 }
         }
         assert files > 0 && groups > 0 && visits >= groups
         std.sys.Stdio.write_out("files=$files passes=$passes extra=$extra visits=$visits evaluations=$groups allocs=$allocs bytes=$bytes\n")?

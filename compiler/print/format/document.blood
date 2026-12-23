@@ -28,6 +28,8 @@ priv enum Content { Text, Doc, Verbatim, End }
 @derive(Copy)
 priv struct Placement {
     priv indent: u32 = 0
+    // Exclusive token end of a hanging indent. A verbatim operation
+    // cannot hang, so it stores the end of the skipped declaration here.
     priv until: u32 = 0
     priv suffix: u32 = 0
     priv before: Whitespace = .Tight

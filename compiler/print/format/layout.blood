@@ -28,8 +28,7 @@ priv fn leave_group(mut stack: Vec<Frame>, mut depth: u64, at: u64, delimiter: b
 priv struct Layout {
     priv ops: Vec<Placement>
     priv comment_indents: Vec<u32>
-    priv visits: u64 = 0
-    priv evaluations: u64 = 0
+    priv work: LayoutWork = LayoutWork {}
     priv trace: LayoutTrace = LayoutTrace {}
 }
 
@@ -52,7 +51,7 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document, explain
     let hanging: Vec<(u64, u64)> = []
     for i in 0..ts.len {
         if i < resume { continue }
-        out.visits += 1
+        out.work.visits += 1
         let t = ts[i]
         let closing = doc.nodes[i].closes
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
@@ -172,7 +171,6 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document, explain
             if hang { hanging.push((end, depth)) }
             column = indent_width(depth + hanging.len()) + columns
             plan[i].indent = (depth + hanging.len()).to_u32()
-
         } else {
             column += columns
             if plan[i].before is .Space { column += 1 }
@@ -193,13 +191,13 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document, explain
             while n > 0 && active[n - 1].kind is .Infix | .Receiver {
                 n -= 1
                 let last = active[n].end.to_u64()
-                out.evaluations += 1
+                out.work.evaluations += 1
                 active[n].expanded = chain_overflows(active[n].kind is .Receiver, ts, doc, plan, i, last, column, explain, src, mut out.trace)
             }
         }
         let id = doc.nodes[i].group
         while id > 0 {
-            out.evaluations += 1
+            out.work.evaluations += 1
             let group = doc.groups[id.to_u64() - 1]
             let frame = Frame { kind: group.kind, end: group.end }
             let last = group.end.to_u64()
@@ -215,7 +213,7 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document, explain
             id = group.inner
         }
         if doc.nodes[i].mate.to_u64() > i {
-            out.evaluations += 1
+            out.work.evaluations += 1
             let layout = layout_group(ts, doc, mut plan, i, column, indent_width(depth + hanging.len() + 1))
             if explain { explain_group(mut out.trace, src, ts, doc, plan, i, column, layout) }
             let frame = Frame { kind: .Delimited, end: doc.nodes[i].mate, expanded: !(layout is .Wrapper) }

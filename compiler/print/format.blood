@@ -7,10 +7,19 @@ pub const FORMAT_MAX_BYTES: u64 = 16_777_216
 @derive(Copy)
 pub enum FormatOutput { Source, Explain }
 
+/// Counts from the actual fixed-point loop, private to the printer.
+@derive(Copy)
+priv struct LayoutWork {
+    priv passes: u64 = 0
+    priv visits: u64 = 0
+    priv evaluations: u64 = 0
+}
+
 /// Keep the verified text available for manifest validation in both modes.
 pub struct Formatted {
     pub text: str
     pub explanation: str
+    priv work: LayoutWork
 }
 
 /// Parse source or a manifest expression, then verify syntax and byte stability.
@@ -43,8 +52,7 @@ priv fn parse_source(src: str, data: bool) -> (blood.Surface, Vec<blood.SourceTo
 priv struct SourceLayout {
     priv text: str
     priv limit: u64
-    priv visits: u64 = 0
-    priv evaluations: u64 = 0
+    priv work: LayoutWork
     priv trace: LayoutTrace = LayoutTrace {}
     priv commas: Vec<CommaEdit> = []
 }
@@ -64,6 +72,7 @@ priv fn format_bounded(src: str, limit: u64, data: bool, output: FormatOutput) -
 }
 
 priv fn format_parsed(src: str, limit: u64, data: bool, move tree: blood.Surface, move ts: Vec<blood.SourceToken>, selection: Option<ItemSelection>, output: FormatOutput) -> Formatted fails { blood.Rejected } {
+    let work = LayoutWork {}
     let explanation = ""
     let current = src.clone()
     let eol = if src.contains("\r\n") { "\r\n" } else if src.contains("\r") && !src.contains("\n") { "\r" } else { "\n" }
@@ -84,7 +93,10 @@ priv fn format_parsed(src: str, limit: u64, data: bool, move tree: blood.Surface
             if out.trace.text.is_empty() { explanation.push("No layout decisions to explain.\n") }
             else { explanation.push(out.trace.text) }
         }
-        if out.text == current { return Formatted { text: move out.text, explanation } }
+        work.passes += 1
+        work.visits += out.work.visits
+        work.evaluations += out.work.evaluations
+        if out.text == current { return Formatted { text: move out.text, explanation, work } }
         let (after, next) = parse_source(out.text, data)?
         if !same_syntax(current, ts, index, tree, out.text, next, out.commas, after) {
             fail blood.parse_gap(0, "formatting would change syntax")
