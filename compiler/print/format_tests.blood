@@ -246,7 +246,8 @@ test "format chooses breaks in nested groups and propagating chains" {
     let out = format_source(src)?
     assert out.contains("\n    && second_value_is_enabled") && out.contains("\n    || fallback")
     assert out.contains("connect()?\n    .load_configuration()?\n    .open_workspace()?")
-    assert out.contains(" + // why\n    third_long_variable +\n    fourth_long_variable")
+    assert out.contains("  first_long_variable + second_long_variable + // why\n    third_long_variable + fourth_long_variable\n")
+    assert format_source(out)? == out
 }
 
 test "format ignores optional newlines around values and delimiters" {
@@ -486,4 +487,69 @@ test "format budgets the whole suffix attached to a closing delimiter" {
     let out = format_source("fn f(){let .Some(unsorted_b) = radix_msd_count_scan<T>(xs, sh, exact, 1024, mut c) else { return false };}")?
     assert out.contains("radix_msd_count_scan<T>(\n")
     assert out.contains(") else {\n")
+}
+
+test "format joins soft comparison breaks up to column 80" {
+    assert_format("fn f(){first_value +\n second_value\n < limit}",
+        "fn f() {\n  first_value + second_value < limit\n}")?
+    assert_format("fn f(){both(first_value +\n second_value\n < limit, size > threshold)}",
+        "fn f() {\n  both(first_value + second_value < limit, size > threshold)\n}")?
+    let a = std.text.repeat("a", 21)
+    let b = std.text.repeat("b", 22)
+    let fit = "  both($a + $b < limit, size > threshold)"
+    assert fit.len() == 80
+    assert_format("fn f(){both($a +\n$b\n < limit, size > threshold)}", "fn f() {\n$fit\n}")?
+    assert_format("fn f(){both(${a}a +\n$b\n < limit, size > threshold)}",
+        "fn f() {\n  both(\n    ${a}a + $b < limit,\n    size > threshold,\n  )\n}")?
+}
+
+test "format budgets the two sides of a required comparison break independently" {
+    let a = std.text.repeat("a", 36)
+    let b = std.text.repeat("b", 37)
+    let fit = "    $a + $b"
+    assert fit.len() == 80
+    for pair in [
+        ("first_value +\n second_value", "    first_value + second_value"),
+        ("$a + $a", "    $a + $a"),
+        ("$a + $b", fit.clone()),
+        ("${a}a + $b", "    ${a}a +\n      $b"),
+        ("$a + $b$b", "    $a +\n      $b$b")
+    ] {
+        assert_format("fn f(){both(${pair.0}\n < limit, size > (limit + 1))}",
+            "fn f() {\n  both(\n${pair.1}\n      < limit,\n    size > (limit + 1),\n  )\n}")?
+    }
+    let long = std.text.repeat("v", 70)
+    assert_format("fn f(){both(a+b\n < $long, size > (limit + 1))}",
+        "fn f() {\n  both(\n    a + b\n      < $long,\n    size > (limit + 1),\n  )\n}")?
+    assert_format("fn f(){both(a < limit, size > $long)}",
+        "fn f() {\n  both(\n    a < limit,\n    size\n      > $long,\n  )\n}")?
+}
+
+test "format counts inline comments and keeps operators with their operands" {
+    let a = std.text.repeat("a", 33)
+    let b = std.text.repeat("b", 34)
+    let fit = "  $a + $b // keep"
+    assert fit.len() == 80
+    for op in ["<", ">", "==", "+"] {
+        assert_format("fn f(){$a + $b // keep\n $op limit}",
+            "fn f() {\n$fit\n    $op limit\n}")?
+        assert_format("fn f(){${a}a + $b // keep\n $op limit}",
+            "fn f() {\n  ${a}a +\n    $b // keep\n    $op limit\n}")?
+    }
+    assert_format("fn f(){$a + $b // keep\n + c + d}", "fn f() {\n$fit\n    + c + d\n}")?
+    assert_format("fn f(){a + b + // keep\n $a + $b}", "fn f() {\n  a + b + // keep\n    $a + $b\n}")?
+    assert_format("fn f(){a + b\n// keep\n + $a + $b}", "fn f() {\n  a + b\n    // keep\n    + $a + $b\n}")?
+}
+
+test "format reserves a logical operator and its trailing comment at column 80" {
+    let a = std.text.repeat("a", 31)
+    let b = std.text.repeat("b", 32)
+    for op in ["&&", "||"] {
+        let fit = "  $a == $b $op // keep"
+        assert fit.len() == 80
+        assert_format("fn f(){$a == $b $op // keep\n flag}",
+            "fn f() {\n$fit\n    flag\n}")?
+        assert_format("fn f(){${a}a == $b $op // keep\n flag}",
+            "fn f() {\n  ${a}a ==\n    $b $op // keep\n    flag\n}")?
+    }
 }

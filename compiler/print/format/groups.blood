@@ -52,6 +52,7 @@ priv struct LayoutToken {
     priv line: bool = false
     priv comma: bool = false
     priv soft: bool = false
+    priv breaks_chain: bool = false
     priv comment: bool = false
     priv omit: bool = false
     priv multiline: bool = false
@@ -428,6 +429,19 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
         let hi = t.span.hi.to_u64()
         let width = hi - lo
         let hard = (t.newline && !plan[i].soft) || plan[i].line
+        if hard && i > 0 && (plan[i].wrap > 0 || plan[i - 1].wrap > 0) {
+            plan[i].breaks_chain = true
+            // An inline comment still occupies the end of the previous line.
+            if plan[i].comment {
+                let from = ts[i - 1].span.hi.to_u64()
+                let stop = std.bytes.find_byte2(src, from, lo, '\n', '\r')
+                let note = src[from..stop].trim_view()
+                if !note.is_empty() {
+                    flat += 1 + std.text.char_count(note)
+                    plan[i - 1].flat = flat
+                }
+            }
+        }
         // Identifiers, numbers and fixed terminals are ASCII. Only literals
         // and docs can contain non-ASCII scalars or an internal line break.
         if t.kind is .Quoted | .Bytes | .CStr | .Char | .Doc {
@@ -538,15 +552,34 @@ priv fn flat_through(ts: [blood.SourceToken], plan: [LayoutToken], end: u64) -> 
             continue
         }
         if next is blood.Tok.Punct { p: .Semi | .Assign } || next is blood.Tok.Context { k: .Is }
-            || (plan[i].binary && !leading_operator(ts, i)) { return plan[i].flat }
+            || (plan[i].binary && !leading_operator(ts, plan, i)) { return plan[i].flat }
         if tail.pipe_close && !(next is blood.Tok.Punct { p: .RParen | .RBrace | .RBracket }) { return plan[i].flat }
         break
     }
     plan[i - 1].flat
 }
 
-priv fn leading_operator(ts: [blood.SourceToken], i: u64) -> bool {
-    ts[i + 1].fixed_gap || ts[i].kind is blood.Tok.Punct { p: .And | .Or | .Pipe | .Coalesce }
+/// Both the fit calculation and the renderer must use the side that
+/// already breaks. In particular, an inline comment after && keeps the
+/// operator and the comment on the left. A fixed gap with no newline
+/// after a comparison forbids inserting one there.
+priv fn leading_operator(ts: [blood.SourceToken], plan: [LayoutToken], i: u64) -> bool {
+    if plan[i + 1].breaks_chain { return false }
+    plan[i].breaks_chain || ts[i + 1].fixed_gap || ts[i].kind is blood.Tok.Punct { p: .And | .Or | .Pipe | .Coalesce }
+}
+
+/// Fit only the part of the chain on this line. Skip nested delimiters
+/// and stop looking as soon as the line is already too long.
+priv fn infix_overflows(ts: [blood.SourceToken], plan: [LayoutToken], start: u64, end: u64, column: u64) -> bool {
+    let base = plan[start].flat
+    if column + flat_through(ts, plan, end) - base <= COLUMN_LIMIT { return false }
+    let i = group_end(plan, start) + 1
+    while i < end {
+        if column + plan[i - 1].flat - base > COLUMN_LIMIT { return true }
+        if plan[i].breaks_chain { return false }
+        i = group_end(plan, i) + 1
+    }
+    true
 }
 
 /// Choose the broken alternative at the actual column. Jump over nested

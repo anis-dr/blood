@@ -104,11 +104,10 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
                 plan[i].until = owner.end
             }
             if owner.kind is .Infix { level } && level == plan[i].wrap {
-                let leading = leading_operator(ts, i)
                 plan[i].until = owner.end
                 plan[i + 1].until = owner.end
-                if owner.expanded && !plan[i + 1].comment {
-                    if leading { plan[i].line = true } else { plan[i + 1].line = true }
+                if owner.expanded {
+                    if leading_operator(ts, plan, i) { plan[i].line = true } else { plan[i + 1].line = true }
                 }
             }
         }
@@ -159,6 +158,15 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             while last > lo && src.byte(last - 1) != '\n' && src.byte(last - 1) != '\r' { last -= 1 }
             out.column = std.text.char_count(src[last..hi])
         }
+        if plan[i].breaks_chain {
+            // The continuation's indentation is known only after the gap.
+            let n = active.len()
+            while n > 0 && active[n - 1].kind is .Infix {
+                n -= 1
+                let last = active[n].end.to_u64()
+                active[n].expanded = infix_overflows(ts, plan, i, last, out.column)
+            }
+        }
         let id = plan[i].group
         while id > 0 {
             let group = groups[id.to_u64() - 1]
@@ -167,7 +175,8 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
                 .Delimited => ()
                 .Header => layout_header(ts, mut plan, i, last, out.column)
                 .Conditional => layout_choice(ts, mut plan, i, last, out.column)
-                .Infix | .Receiver => {
+                .Infix => { group.expanded = infix_overflows(ts, plan, i, last, out.column) }
+                .Receiver => {
                     group.expanded = out.column + flat_through(ts, plan, last) - plan[i].flat > COLUMN_LIMIT
                 }
             }
