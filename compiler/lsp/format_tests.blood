@@ -216,15 +216,16 @@ test "format generated unsaved buffers agree with the CLI and complete item rang
             let sample = blood.print.format_example(mut t, family, eol)
             let doc = OpenDoc { uri: "file:///w/${sample.path}", language_id: "blood", version: 1, text: sample.input.clone(), index: LineIndex.build(sample.input) }
             let path = formatting_path(doc.uri)
-            let enc = if t.bool() { PositionEncoding.Utf8 } else { PositionEncoding.Utf16 }
-            let whole = formatting_edits(doc, enc, .None, path)
-            assert whole.len() == 1 && whole[0].new_text == sample.expected
-            // The skip directive and whitespace before an unselected item
-            // are outside the range and retain their source spelling.
-            if sample.input.starts_with("// fmt: skip") { continue }
-            let edits = formatting_edits(doc, enc, .Some(lsp_test_range(0, 1, 0, 2)), path)
-            assert edits.len() == 1
-            assert apply_ranged_change(doc.text, doc.index, edits[0].range, edits[0].new_text, enc)? == sample.expected
+            for enc in [PositionEncoding.Utf8, PositionEncoding.Utf16] {
+                let whole = formatting_edits(doc, enc, .None, path)
+                assert whole.len() == 1 && whole[0].new_text == sample.expected
+                // The skip directive and whitespace before an unselected item
+                // are outside the range and retain their source spelling.
+                if sample.input.starts_with("// fmt: skip") { continue }
+                let edits = formatting_edits(doc, enc, .Some(lsp_test_range(0, 1, 0, 2)), path)
+                assert edits.len() == 1
+                assert apply_ranged_change(doc.text, doc.index, edits[0].range, edits[0].new_text, enc)? == sample.expected
+            }
         }
     }
 }

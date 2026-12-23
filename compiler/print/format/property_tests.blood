@@ -8,7 +8,7 @@ pub struct FormatExample {
     pub expected: str
 }
 
-pub const FORMAT_FAMILIES: u64 = 14
+pub const FORMAT_FAMILIES: u64 = 15
 
 pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
     let gap = if t.bool() { "   " } else { "\t" }
@@ -81,15 +81,21 @@ pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
             }
             (input, output)
         }
+        14 => {
+            let lead = "// leading 🩸$n"
+            let tail = "// trailing é$n"
+            ("work(\n$lead\n$n,$gap$tail\n$note\n)", "work(\n    $lead\n    $n, $tail\n    $note\n  )")
+        }
         _ => {
             // 'g(', ', ', quoted double-cell scalar, ')' cost nine cells.
             let depth = t.pick(4)
             let cells = 68 + t.pick(3) - 2 * depth
             let name = std.text.repeat("x", cells)
             let indent = std.text.repeat("  ", 1 + depth)
-            let input = "g($name,\"界\")"
-            let output = if cells + 9 + indent.len() <= 80 { "g($name, \"界\")" }
-                else { "g(\n$indent  $name,\n$indent  \"界\",\n$indent)" }
+            let glyph = if n % 2 == 0 { "界" } else { "🩸" }
+            let input = "g($name,\"$glyph\")"
+            let output = if cells + 9 + indent.len() <= 80 { "g($name, \"$glyph\")" }
+                else { "g(\n$indent  $name,\n$indent  \"$glyph\",\n$indent)" }
             for i in 0..depth {
                 let outer = std.text.repeat("  ", depth - i)
                 input = "if ok{$input}"
@@ -103,7 +109,32 @@ pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
     FormatExample { path, input: input.replace("\n", eol), expected: expected.replace("\n", eol) }
 }
 
+/// These productions never put // inside a literal. Use physical lines and
+/// neighboring source characters, independently of the document and lexer.
+priv fn attachment_signature(src: str) -> Vec<(str, str)> {
+    let rows = src.lines()
+    let notes: Vec<(str, str)> = []
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let at = row.find("//") ?? continue
+        let note = row[at..row.len()].trim()
+        if note.starts_with("///") { continue }
+        let left = row[0..at].trim_view()
+        if !left.is_empty() {
+            notes.push(("trailing ${left.byte(left.len() - 1)}", note))
+            continue
+        }
+        let j = i + 1
+        while j < rows.len() && (rows[j].trim_view().is_empty() || rows[j].trim_view().starts_with("//")) { j += 1 }
+        let next = if j < rows.len() { rows[j].trim_view().byte(0) } else { 0u8 }
+        let kind = if next == ')' || next == ']' || next == '}' { "dangling" } else { "leading" }
+        notes.push(("$kind $next", note))
+    }
+    notes
+}
+
 priv fn expected_layout(example: FormatExample, actual: str) -> bool {
+    if attachment_signature(example.input) != attachment_signature(actual) { return false }
     if actual != example.expected { return false }
     for line in actual.lines() {
         if std.text.str_width(line.trim_view()) + line.len() - line.trim_start_view().len() > 80 { return false }
@@ -115,6 +146,8 @@ priv fn agrees(example: FormatExample) -> bool {
     let data = example.path != "a.blood"
     let first = format_document(example.input, data, .Explain) ?? return false
     if !expected_layout(example, first.text) { return false }
+    let plain = format_document(example.input, data, .Source) ?? return false
+    if plain.text != first.text { return false }
     let stable = format_document(first.text, data, .Source) ?? return false
     let alt = if example.input.starts_with("// fmt: skip") { example.input.replace("g()", "g(  )") }
         else { example.input.replace(",", ",  ").replace("{", "{\t").replace("(", "( ") }
@@ -162,7 +195,57 @@ test "format oracle catches a lost comment and an unmeasured line suffix" {
         else { doc.sizes[owner].flat -= note.len() + 1 }
         let layout = resolve_layout(src, ts, doc, false)?
         let out = emit_layout(src, ts, doc, move layout, FORMAT_MAX_BYTES, "\n")?
-        if drop { assert !out.text.contains(note) } else { assert out.text.contains("foo(a, b) $note") }
+        if drop { assert attachment_signature(src) != attachment_signature(out.text) } else { assert out.text.contains("foo(a, b) $note") }
         assert !expected_layout(sample, out.text)
     }
+}
+
+test "format measured suffix width matches the emitted line at the margin" {
+    for trailing in ["", ","] {
+        for size in [66u64, 67u64, 68u64] {
+            let name = std.text.repeat("x", size)
+            let src = "fn f(){g($name,\"界\"$trailing) //\n}"
+            let (tree, ts) = parse_source(src, false)?
+            let doc = document(src, token_index(ts), ts, tree)
+            let layout = resolve_layout(src, ts, doc, false)?
+            let open = 6u64
+            assert doc.nodes[open].kind is .Call
+            let close = doc.nodes[open].mate.to_u64()
+            let predicted = 4 + flat_through(ts, doc, layout.ops, close + 1) - doc.sizes[open].flat
+            let inline = "  g($name, \"界\") //"
+            assert predicted == std.text.str_width(inline)
+            let out = emit_layout(src, ts, doc, move layout, FORMAT_MAX_BYTES, "\n")?
+            assert out.text.contains(inline) == (predicted <= 80)
+            for line in out.text.lines() { assert std.text.str_width(line) <= 80 }
+        }
+    }
+}
+
+/// Drop the last comment in a real document. Optional argument comments
+/// give the shrinker whole input fragments to remove.
+priv fn comment_trial(mut t: std.Tape, drop: bool) -> bool {
+    let src = "fn f(){work(\n"
+    let count = t.pick(16)
+    for i in 0..count { src.push("$i, // ${t.pick(10)}\n") }
+    src.push("// keep\n)}")
+    let (tree, ts) = parse_source(src, false) ?? return false
+    let doc = document(src, token_index(ts), ts, tree)
+    if drop { doc.comments.truncate(doc.comments.len() - 1) }
+    let layout = resolve_layout(src, ts, doc, false) ?? return false
+    let out = emit_layout(src, ts, doc, move layout, FORMAT_MAX_BYTES, "\n") ?? return false
+    attachment_signature(src) == attachment_signature(out.text)
+}
+
+test "format comment loss shrinks and replays on the same input" {
+    let proof = verify.check(name: "attachment", seed: 1166, trials: 16) { mut t => comment_trial(mut t, true) }
+    let caught = verify.breaks("lost comment", proof, .{})
+    caught.assert_caught()
+    let .Caught { token: .Some(token), .. } = caught else { assert false; return }
+    let .Violated { witness: .Tape { witness }, .. } = proof else { assert false; return }
+    assert witness.shrink.replays > 0 && witness.shrink.draws_after < witness.shrink.draws_before
+    assert std.tape.decode_token(token)?.draws == [0u64]
+    let replay = verify.check(name: "attachment", replay: token.clone()) { mut t => comment_trial(mut t, true) }
+    replay.assert_violated()
+    let control = verify.check(name: "attachment", replay: token.clone()) { mut t => comment_trial(mut t, false) }
+    assert control is .Sampled { accepted: 1, rejected: 0, masked: 0 }
 }

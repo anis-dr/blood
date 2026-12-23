@@ -72,6 +72,40 @@ blood load --stage-only .
 - `--failed` reruns the last failures, `--last` prints the last report, and `--slowest N` lists the
   slowest tests.
 
+### Checking the source formatter
+
+Run the CI selection first. For a larger campaign, sweep native parser seeds and fuzz the pure
+layout transitions in the VM.
+
+```sh
+blood test compiler/{drive,lsp,print}/format_tests.blood compiler/print/format/*_tests.blood
+blood test --seeds 8:128 -k 'format grammar differential' compiler/print/format/property_tests.blood
+blood test --fuzz 256 -k 'format stack fuzz' compiler/print/format/model_tests.blood
+```
+
+The grammar generates source and expected text together. Each native seed runs 32 fresh
+`verify.check` trials plus pinned regressions. A refusal fails the trial. Rerun a seed with
+`--seed N`. To keep a minimized failure, add the inner `bt1_` token to `pinned` and update
+the expected accepted count. The VM test takes its tape directly, so its token goes to
+`blood test --replay TOKEN`.
+
+The finite model checks the real push, pop and gap decisions against a sequence of at most three
+frames with three possible endpoints. Only an exhausted graph counts as proved. The seeded tests
+sample other depths, source forms and widths. Neither result proves the entire formatter correct.
+
+To compare layout work on identical inputs, save the files and their absolute paths once and
+reuse that list for both revisions. This example selects 50 compiler files.
+
+```sh
+mkdir -p scratch
+git ls-files 'compiler/*.blood' | head -50 | sed "s|^|$PWD/|" > scratch/format-sample
+BLOOD_FORMAT_SAMPLE="$PWD/scratch/format-sample" blood test --engine native --show-output compiler/print/format/work_tests.blood
+```
+
+The test counts passes through stability, files needing a third pass, tokens visited by the main
+layout walk and group evaluations including chain rechecks. It reads the native allocation counters
+around the same verified format call. Keep the compiler build and target the same for comparisons.
+
 ## Build options
 
 | Flag | Use |

@@ -136,3 +136,46 @@ test "format stack fuzz" (seed: u64, mut t: std.Tape) {
         assert !s.mismatch
     }
 }
+
+test "format opens coincident groups longest first in every discovery order" {
+    let kinds = [GroupKind.Control { start: 0 }, GroupKind.Conditional, GroupKind.Receiver]
+    for a in 0..3 {
+        for b in 0..3 {
+            if a == b { continue }
+            let groups: Vec<LayoutGroup> = []
+            let nodes: Vec<DocToken> = [DocToken {}]
+            for k in [a, b, 3 - a - b] { nest_group(mut groups, mut nodes, 0, 2 + k, kinds[k]) }
+            let id = nodes[0].group
+            for k in [2u64, 1u64, 0u64] {
+                assert id > 0
+                let group = groups[id.to_u64() - 1]
+                assert group.kind == kinds[k] && group.end.to_u64() == 2 + k
+                id = group.inner
+            }
+            assert id == 0
+        }
+    }
+}
+
+test "format gaps preserve blank lines only at selected breaks" {
+    for rule in [Gap.Hard, Gap.Soft, Gap.Forbidden] {
+        for space in [false, true] {
+            for requested in [false, true] {
+                let split = rule is .Hard || rule is .Soft && requested
+                let flat = if space { Whitespace.Space } else { Whitespace.Tight }
+                for original in [Whitespace.Tight, Whitespace.Line, Whitespace.Blank] {
+                    let broken = if original is .Blank { Whitespace.Blank } else { Whitespace.Line }
+                    assert choose_gap(rule, requested, space, original) == (if split { broken } else { flat })
+                }
+            }
+        }
+    }
+    let stack: Vec<Frame> = []
+    let depth = 0u64
+    for kind in [GroupKind.Receiver, GroupKind.Infix { level: 3 }] {
+        let frame = Frame { kind, expanded: true, end: 4 }
+        assert enter_group(mut stack, mut depth, frame) && depth == 0
+        assert leave_group(mut stack, mut depth, 4, false) == .Some(frame)
+        assert stack.is_empty() && depth == 0
+    }
+}
