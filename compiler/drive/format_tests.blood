@@ -226,7 +226,8 @@ test "fmt and LSP recheck exclusions for unsaved file overlays only" {
             let request = fmt_resolve_buffer(.File { path: file.clone() })
             let (out, code) = fmt_stdin(request, src, .Write, false)
             if rule == "*.blood" { assert code == 2 }
-            else { assert code == 0 && out == (if rule == "package.blood" { src.clone() } else { want.clone() }) }
+            else if rule == "package.blood" { assert code == 0 && out == src }
+            else { assert code == 0 && out == want }
             for range in [Option<blood.lsp.Range>.None, Option.Some(selection)] {
                 let edits = lsp_format_edits(doc, .Utf16, range)
                 if rule == "*.blood" || rule == "package.blood" { assert edits.is_empty() }
