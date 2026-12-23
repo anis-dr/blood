@@ -31,7 +31,7 @@ priv fn parse_source(src: str, data: bool) -> (blood.Surface, Vec<blood.SourceTo
             }
             let mid = t.span.lo + 1
             let tail = if t.kind is blood.Tok.Punct { p: .Ge } { blood.Punct.Assign } else { blood.Punct.Gt }
-            parts.push(blood.SourceToken { kind: .Punct { p: .Gt }, span: blood.TextSpan { lo: t.span.lo, hi: mid }, newline: t.newline, separator: t.separator, angles: 1 })
+            parts.push(blood.SourceToken { kind: .Punct { p: .Gt }, span: blood.TextSpan { lo: t.span.lo, hi: mid }, newline: t.newline, separator: t.separator, fixed_gap: t.fixed_gap, angles: 1 })
             parts.push(blood.SourceToken { kind: .Punct { p: tail }, span: blood.TextSpan { lo: mid, hi: t.span.hi }, newline: false, angles: t.angles - 1 })
         } else if !parts.is_empty() { parts.push(t) }
     }
@@ -104,7 +104,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
                 plan[i].until = owner.end
             }
             if owner.kind is .Infix { level } && level == plan[i].wrap {
-                let leading = t.kind is blood.Tok.Punct { p: .And | .Or | .Pipe | .Coalesce }
+                let leading = ts[i + 1].fixed_gap || t.kind is blood.Tok.Punct { p: .And | .Or | .Pipe | .Coalesce }
                 plan[i].until = owner.end
                 plan[i + 1].until = owner.end
                 if owner.expanded && !plan[i + 1].comment {

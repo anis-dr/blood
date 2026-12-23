@@ -208,7 +208,7 @@ priv fn expr_word_primary(mut c: ParseCursor, mut tree: Surface, constructors: b
         skip_token(mut c);
         emit_expr(mut tree, parsed_span(c, tspan.lo), move SurfaceExprKind.Pinned { name, pin: pin_text })
     } else { emit_expr(mut tree, tspan, move SurfaceExprKind.Path { name }) };
-    if expr_type_args_follow(c) {
+    if type_args_here(mut c) {
         let type_args = parse_expr_type_args(mut c, mut tree)?;
         if !peek_newline(c) && at_punct(c, Punct.LParen) {
             let args = expr_args(mut c, mut tree)?;
@@ -472,7 +472,7 @@ priv fn expr_strong(mut c: ParseCursor, mut tree: Surface, constructors: bool) -
                     let field_word = peek_kind(c) is Tok.Word || peek_kind(c) is Tok.Context { k: ContextWord.Prop }
                     let name = parse_word_name(mut c, WordPosition.Member)?;
                     let member_hi = parsed_span(c, lo).hi;
-                    let type_args: Vec<SurfaceTyId> = if expr_type_args_follow(c) { parse_expr_type_args(mut c, mut tree)? } else { Vec.new() };
+                    let type_args: Vec<SurfaceTyId> = if type_args_here(mut c) { parse_expr_type_args(mut c, mut tree)? } else { Vec.new() };
                     let kind = if !peek_newline(c) && peek_kind(c) is Tok.Punct { p: Punct.LParen } {
                         can_tag = false
                         let args = expr_args(mut c, mut tree)?;
@@ -578,7 +578,8 @@ priv fn expr_strong(mut c: ParseCursor, mut tree: Surface, constructors: bool) -
                 let args = expr_args(mut c, mut tree)?
                 continue(emit_expr(mut tree, parsed_span(c, lo), move SurfaceExprKind.Call { callee: base, type_args, args }))
             },
-            Tok.Punct { p: Punct.Lt } if c.quote_depth > 0 && expr_is_splice(tree, base) && expr_type_args_follow(c) => {
+            Tok.Punct { p: Punct.Lt } if c.quote_depth > 0 && expr_is_splice(tree, base) => {
+                if !type_args_here(mut c) { break base }
                 last_prop = false
                 can_tag = false
                 demoted_head = false

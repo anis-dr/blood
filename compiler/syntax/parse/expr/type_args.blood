@@ -415,7 +415,31 @@ priv fn type_stack_begin_item(
 /// `a < 1\n||\nc > (0)`, and lone-line `a < x\n||\nb > (d)` stay comparisons.
 @inline
 pub fn expr_type_args_follow(c: ParseCursor) -> bool {
-    if !(peek_kind(c) is Tok.Punct { p: Punct.Lt }) || peek_newline(c) { false } else { expr_type_args_follow_slow(c) }
+    !peek_newline(c) && type_args_decision(c).0
+}
+
+/// Lookahead stays read-only for callers such as find/replace. The parser
+/// also records which gap must keep its current newline status.
+@inline
+priv fn type_args_here(mut c: ParseCursor) -> bool {
+    let (accept, gap) = type_args_decision(c)
+    if gap is .Some(i) { c.tokens[i].fixed_gap = true }
+    accept
+}
+
+@inline
+priv fn type_args_decision(c: ParseCursor) -> (bool, Option<u64>) {
+    if !at_punct(c, Punct.Lt) { return (false, .None) }
+    let .Some(after) = type_args_end(c) else { return (false, .None) }
+    let next = c.tokens[after]
+    let suffix = next.kind is Tok.Punct { p: Punct.LParen | Punct.LBrace | Punct.Dot }
+        || next.kind is Tok.Punct { p: Punct.RParen | Punct.RBracket | Punct.RBrace | Punct.Comma | Punct.Semi }
+        || next.kind is Tok.End
+    // In 'both(a < b, c > d)' a break after '>' would admit a generic.
+    // Conversely 'f<T>\nis .A' needs that break to stay an application.
+    if !suffix && !next.newline { return (false, .Some(after)) }
+    if peek_newline(c) { return (false, .Some(c.pos)) }
+    (true, if suffix { .None } else { .Some(after) })
 }
 
 priv struct TypeScan {
@@ -524,17 +548,7 @@ priv fn type_scan_close_step(c: ParseCursor, mut scan: TypeScan, i: u64, kind: T
         let second_kind: u8 = second & TYPE_CLOSE_KIND_MASK
         if second_kind != TYPE_CLOSE_GT && second_kind != TYPE_CLOSE_BUF { return TypeScanStep.Done(false) }
     }
-    if scan.depth == 0 {
-        // A call, a construct and a member follow directly; a type-argument list in
-        // value position (`par_map(xs, worker<u64>)`) ends the operand, so it may
-        // also be followed by a closer, a separator, a line break or the end. An
-        // operand token after `>` stays a comparison (`a < b > c`).
-        let next_k = c.tokens[i + 1].kind
-        let ok: bool = next_k is Tok.Punct { p: Punct.LParen | Punct.LBrace | Punct.Dot }
-            || next_k is Tok.Punct { p: Punct.RParen | Punct.RBracket | Punct.RBrace | Punct.Comma | Punct.Semi }
-            || next_k is Tok.End || c.tokens[i + 1].newline
-        return TypeScanStep.Done(ok)
-    }
+    if scan.depth == 0 { return TypeScanStep.Done(true) }
     closure_tails_drop_from(mut scan.tails, scan.depth + 1u64)
     scan.phase = if kind is Tok.Punct { p: Punct.RParen } {
         if top_kind == TYPE_CLOSE_FN_RPAREN { TypeScanPhase.AfterFnParen }
@@ -798,7 +812,7 @@ priv fn type_scan_tail_step(c: ParseCursor, mut scan: TypeScan, i: u64, kind: To
 }
 
 @overflow(wrap)
-priv fn expr_type_args_follow_slow(c: ParseCursor) -> bool {
+priv fn type_args_end(c: ParseCursor) -> Option<u64> {
     let stack: [u8; 32] = [0u8; 32]
     let spill: buf<u8> = std.buf.new<u8>()
     let tails = ClosureTails { items: [0u32; 32], spill: std.buf.new<u32>(), count: 0u64 }
@@ -806,11 +820,11 @@ priv fn expr_type_args_follow_slow(c: ParseCursor) -> bool {
     let scan = TypeScan { stack: stack, spill: spill, tails: tails, depth: 1u64, phase: TypeScanPhase.ItemReq }
     let n = c.tokens.len()
     loop (i: u64 = c.pos + 1) {
-        if i + 1 >= n { break false }
+        if i + 1 >= n { break Option.None }
         let kind = c.tokens[i].kind;
         match type_scan_phase_step(c, mut scan, i) {
             TypeScanStep.Next(next) => continue(next),
-            TypeScanStep.Done(ok) => break ok,
+            TypeScanStep.Done(_) => break Option.None,
             TypeScanStep.Fallthrough => (),
         }
         let top = type_scan_top(scan)
@@ -822,29 +836,30 @@ priv fn expr_type_args_follow_slow(c: ParseCursor) -> bool {
             && ((top & TYPE_CLOSE_PIPE_CLOSURE) == 0u8 || (top & TYPE_CLOSE_AFTER_SEP) == 0u8 || type_or_pipe_start(c, i)))
         match type_scan_close_step(c, mut scan, i, kind) {
             TypeScanStep.Next(next) => continue(next),
-            TypeScanStep.Done(ok) => break ok,
+            TypeScanStep.Done(true) => break Option.Some(i + 1),
+            TypeScanStep.Done(false) => break Option.None,
             TypeScanStep.Fallthrough => (),
         }
         match type_scan_delim_step(c, mut scan, i, kind, is_newline_sep, can_start) {
             TypeScanStep.Next(next) => continue(next),
-            TypeScanStep.Done(ok) => break ok,
+            TypeScanStep.Done(_) => break Option.None,
             TypeScanStep.Fallthrough => (),
         }
         match type_scan_prefix_step(c, mut scan, i, kind, is_newline_sep, can_start) {
             TypeScanStep.Next(next) => continue(next),
-            TypeScanStep.Done(ok) => break ok,
+            TypeScanStep.Done(_) => break Option.None,
             TypeScanStep.Fallthrough => (),
         }
         match type_scan_atom_step(c, mut scan, i, kind, is_newline_sep, can_start) {
             TypeScanStep.Next(next) => continue(next),
-            TypeScanStep.Done(ok) => break ok,
+            TypeScanStep.Done(_) => break Option.None,
             TypeScanStep.Fallthrough => (),
         }
         match type_scan_tail_step(c, mut scan, i, kind, is_newline_sep, can_start) {
             TypeScanStep.Next(next) => continue(next),
-            TypeScanStep.Done(ok) => break ok,
+            TypeScanStep.Done(_) => break Option.None,
             TypeScanStep.Fallthrough => (),
         }
-        break false
+        break Option.None
     }
 }

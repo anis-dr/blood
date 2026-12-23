@@ -393,3 +393,33 @@ test "format separates closure bodies, concurrent arms and member attributes" {
     assert_format("enum E{@cli.Command A{@cli.Flag a:u8,b:u8,c:u8}}",
         "enum E {\n  @cli.Command\n  A {\n    @cli.Flag\n    a: u8,\n    b: u8,\n    c: u8,\n  },\n}")?
 }
+
+test "format preserves both sides of generic lookahead without freezing ordinary comparisons" {
+    let name = std.text.repeat("v", 70)
+    for pair in [("both(", ")"), ("[", "]"), ("(", ")")] {
+        let head = "fn f(){${pair.0}count"
+        let end = "${pair.1}}"
+        for expr in ["\n < limit, size > (limit + 1)", " // compare\n < limit, size > (limit + 1)", " < limit, size > $name"] {
+            let out = format_source("$head$expr$end")?
+            for line in out.lines() { assert line.len() <= 80 }
+            assert out.contains("count\n") || out.contains("count // compare\n") || out.contains("> $name")
+            assert format_source(out)? == out
+        }
+    }
+    assert_format("fn f(){a\n < limit}", "fn f() {\n  a < limit\n}")?
+    assert_format("fn f(){both(count\n < limit, size > value)}", "fn f() {\n  both(count < limit, size > value)\n}")?
+    for expr in ["Flag.Empty<u8>\nis .Empty", "f<T>\n+ 1", "f<A<B>>\n== g", "if return\n{}", "while return\n{}"] {
+        let out = format_source("fn f(){$expr}")?
+        assert out.lines().len() >= 4
+        assert format_source(out)? == out
+    }
+}
+
+test "format permits a flat conditional ending in a cleanup" {
+    assert format_source("fn f(){if ok {let a=1\n} else {b()}}")? == format_source("fn f(){if ok {let a=1} else {b()}}")?
+    for stmt in ["defer a()", "errdefer a()"] {
+        let want = "fn f() {\n  if ok { $stmt } else { b() }\n}"
+        assert_format("fn f(){if ok {$stmt\n} else {b()}}", want)?
+        assert_format("fn f(){if ok {$stmt} else {b()}}", want)?
+    }
+}

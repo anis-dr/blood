@@ -1,7 +1,7 @@
 namespace blood;
 
 /// Exact token spelling (including quotes); newline means a line break before the token.
-pub struct LexToken { pub text: str, pub kind: Tok, pub span: TextSpan, pub newline: bool, pub separator: bool = false, pub angles: u8 = 0 }
+pub struct LexToken { pub text: str, pub kind: Tok, pub span: TextSpan, pub newline: bool, pub separator: bool = false, pub fixed_gap: bool = false, pub angles: u8 = 0 }
 /// The second half of a split `>>` or `>=` closing angle (always a copy punctuation token).
 @derive(Copy)
 pub struct AngleTail { pub p: Punct, pub span: TextSpan }
@@ -381,10 +381,11 @@ pub fn parse_scoped_with_scratch(src: str, inherited: str, mut scratch: ParseScr
 /// A physical lexer token. Read its spelling from the original source span:
 /// take_token can move long text out of the cursor, and angle tails exist
 /// only on the cursor, never as separate source tokens. The parser marks
-/// newlines it used as separators and counts type delimiters per token
+/// separators and gaps whose newline status disambiguates syntax. It counts
+/// type delimiters per token
 /// (two when both bytes of a shift token close type arguments).
 @derive(Copy)
-pub struct SourceToken { pub kind: Tok, pub span: TextSpan, pub newline: bool, pub separator: bool = false, pub angles: u8 = 0 }
+pub struct SourceToken { pub kind: Tok, pub span: TextSpan, pub newline: bool, pub separator: bool = false, pub fixed_gap: bool = false, pub angles: u8 = 0 }
 
 /// Parse once and retain the source order of parse_lex, including docs and End.
 pub fn parse_with_tokens(src: str) -> (Surface, Vec<SourceToken>) fails { Rejected } {
@@ -406,7 +407,7 @@ priv fn source_tokens(src: str, tree: Surface, raw: [LexToken]) -> Vec<SourceTok
             tokens.push(SourceToken { kind: .Doc, span: tree.docs[doc].span, newline })
             doc += 1
         }
-        tokens.push(SourceToken { kind: t.kind, span: t.span, newline: t.newline, separator: t.separator, angles: t.angles })
+        tokens.push(SourceToken { kind: t.kind, span: t.span, newline: t.newline, separator: t.separator, fixed_gap: t.fixed_gap, angles: t.angles })
     }
     tokens
 }

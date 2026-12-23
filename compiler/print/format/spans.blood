@@ -77,7 +77,7 @@ priv fn mark_gaps(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>) {
     let stack: Vec<u64> = []
     for i in 1..ts.len {
         let prev = ts[i - 1]
-        plan[i].soft = !ts[i].separator && !plan[i].comment && !plan[i].line
+        plan[i].soft = !ts[i].separator && !ts[i].fixed_gap && !plan[i].comment && !plan[i].line
             && !(prev.kind is .Doc) && !(ts[i].kind is .Doc | .End)
         if !stack.is_empty() && plan[stack[stack.len() - 1]].kind is .Closure && prev.kind is blood.Tok.Punct { p: .FatArrow } {
             plan[i].until = 0
