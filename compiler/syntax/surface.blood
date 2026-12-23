@@ -101,6 +101,7 @@ pub enum FailsRow {
     Declared { errors: Vec<SurfaceTyId> }
     Forwarded { errors: Vec<SurfaceTyId> }
 }
+@derive(std.EnumTag)
 pub enum SurfaceItemKind {
     Fn { generics: Vec<SurfaceGeneric>, params: Vec<SurfaceParam>, ret: Option<SurfaceTyId>, needs_row: Option<Vec<SurfaceTyId>>, fails_row: FailsRow, body: SurfaceExprId }
     Struct { fields: Vec<SurfaceField> }
@@ -147,6 +148,7 @@ pub struct SurfaceDoc { pub text: str, pub span: TextSpan, pub target: u32 }
 pub struct SurfaceField { pub name: str, pub ty: SurfaceTyId, pub span: TextSpan, pub default: Option<SurfaceExprId> = Option<SurfaceExprId>.None, pub attrs: Vec<SurfaceAttr> = [], pub private: bool = false }
 pub struct SurfaceVariant { pub name: str, pub fields: Vec<SurfaceField>, pub span: TextSpan, pub attrs: Vec<SurfaceAttr> = [], pub private: bool = false }
 pub struct SurfaceType { pub span: TextSpan, pub kind: SurfaceTypeKind }
+@derive(std.EnumTag)
 pub enum SurfaceTypeKind {
     Unit
     Path { name: str, args: Vec<SurfaceTyId> }
@@ -176,6 +178,7 @@ pub enum SurfaceTypeKind {
 @derive(Copy)
 pub struct SurfaceTypeArg { pub binder: Binder, pub ty: SurfaceTyId }
 pub struct SurfaceExpr { pub span: TextSpan, pub kind: SurfaceExprKind }
+@derive(std.EnumTag)
 pub enum SurfaceExprKind {
     Lit { spelling: str }
     Format { spelling: str, parts: Vec<SurfaceStringPart> }
@@ -276,6 +279,7 @@ pub enum SurfaceQuoteArm {
     Splice { expr: SurfaceExprId }
 }
 pub struct SurfacePat { pub span: TextSpan, pub kind: SurfacePatKind }
+@derive(std.EnumTag)
 pub enum SurfacePatKind {
     Wildcard
     Name { path: str }

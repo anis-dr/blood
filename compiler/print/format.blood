@@ -3,93 +3,118 @@ namespace blood.print
 
 /// Both CLI and editor must be able to format the result again.
 pub const FORMAT_MAX_BYTES: u64 = 16_777_216
+priv const COLUMN_LIMIT: u64 = 80
 
-/// Four spaces per open delimiter. Keep line breaks, inline spacing and every token
-/// (including docs and entire interpolated strings) as written.
+/// Format a complete file with two spaces per level and a soft 80-column target.
 pub fn format_source(src: str) -> str fails { blood.Rejected } {
     format_bounded(src, FORMAT_MAX_BYTES)?
-}
-
-/// The end of a left operand or receiver marks a continuation before its
-/// operator or dot. A right operand can also start on a fresh line. Ask the
-/// parser rather than guessing whether a leading minus is unary or binary.
-priv fn continuations(tree: blood.Surface) -> Map<u32, u32> {
-    let offsets: Map<u32, u32> = Map.new()
-    for e in tree.exprs {
-        match e.kind {
-            .Binary { lhs, rhs, .. } => {
-                offsets.insert(tree.exprs[lhs.index()].span.hi, e.span.hi)
-                offsets.insert(tree.exprs[rhs.index()].span.lo, e.span.hi)
-            }
-            .DotCall { recv, .. } => { offsets.insert(tree.exprs[recv.index()].span.hi, e.span.hi) }
-            .Field { base, .. } => { offsets.insert(tree.exprs[base.index()].span.hi, e.span.hi) }
-            _ => ()
-        }
-    }
-    offsets
 }
 
 priv struct SourceLayout {
     priv text: str
     priv limit: u64
+    priv column: u64 = 0
+    priv commas: Vec<u32> = []
 }
 
-/// Check expansion before appending, including indentation in comment-only gaps.
-priv fn push_source(mut out: SourceLayout, depth: u32, text: str) fails { blood.Rejected } {
-    if depth.to_u64() * INDENT.len() + text.len() > out.limit - out.text.len() {
+priv fn push_source(mut out: SourceLayout, depth: u64, text: str) fails { blood.Rejected } {
+    if depth * 2 + text.len() > out.limit - out.text.len() {
         fail blood.parse_gap(0, "formatted source exceeds byte limit")
     }
-    push_indent(mut out.text, depth)
+    for i in 0..depth { out.text.push("  ") }
     out.text.push(text)
+    out.column += depth * 2 + std.text.char_count(text)
 }
 
 priv fn format_bounded(src: str, limit: u64) -> str fails { blood.Rejected } {
     if src.len() > limit { fail blood.parse_gap(0, "source exceeds format byte limit") }
-    let hanging = continuations(blood.parse(src)?)
-    let tokens = blood.parse_lex_for_parse(src)?
-    let out = SourceLayout { text: std.text.with_capacity(src.len()), limit }
-    let prefix = blood.lex_script_start(src)
-    let prev = prefix
-    out.text.push(src[0..prev])
-    let depth: u32 = 0
-    let ends: Vec<u32> = []
-    for t in tokens {
-        let lo = t.span.lo.to_u64()
-        let hi = t.span.hi.to_u64()
-        // Each hanging indent lasts through the expression, including nested
-        // arguments and their closer, but ends before a following block.
-        while !ends.is_empty() && ends[ends.len() - 1] <= t.span.lo { ends.truncate(ends.len() - 1) }
-        let line_start = push_gap(mut out, src, prev, lo, depth + ends.len().to_u32(), prev == prefix)?
-        if t.kind is blood.Tok.Punct { p: .RBrace | .RBracket | .RParen } && depth > 0 { depth -= 1 }
-        if line_start && !(t.kind is .End) {
-            let end = hanging.lookup(prev.to_u32()) ?? (hanging.lookup(t.span.lo) ?? 0u32)
-            if end > t.span.lo && (ends.is_empty() || end < ends[ends.len() - 1]) { ends.push(end) }
-            push_source(mut out, depth + ends.len().to_u32(), src[lo..hi])?
-        } else { push_source(mut out, 0, src[lo..hi])? }
-        if t.kind is blood.Tok.Punct { p: .LBrace | .LBracket | .LParen } { depth += 1 }
-        prev = hi
-    }
-    if out.text != src {
-        let _ = blood.parse(out.text)?
-        if !same_syntax(tokens, blood.parse_lex_for_parse(out.text)?) {
+    let current = src.clone()
+    let tree = blood.parse(current)?
+    let ts = blood.parse_lex(current)?
+    // An inserted separator can push an enclosing expression over the
+    // margin. Only publish a fixed point, with a bounded amount of work.
+    for pass in 0..3 {
+        let plan = layout_groups(ts, tree)
+        let out = render_source(current, ts, mut plan, limit)?
+        if out.text == current { return out.text }
+        let after = blood.parse(out.text)?
+        let next = blood.parse_lex(out.text)?
+        if !same_syntax(current, ts, tree, out.text, next, out.commas, after) {
             fail blood.parse_gap(0, "formatting would change syntax")
         }
+        current = move out.text
+        ts = move next
+        tree = move after
     }
-    out.text
+    fail blood.parse_gap(0, "source layout did not stabilize")
+}
+
+priv fn render_source(src: str, ts: [blood.LexToken], mut plan: Vec<LayoutToken>, limit: u64) -> SourceLayout fails { blood.Rejected } {
+    let out = SourceLayout { text: std.text.with_capacity(src.len()), limit }
+    let first = blood.lex_script_start(src)
+    let prev = first
+    out.text.push(src[0..first])
+    let eol = if src.contains("\r\n") { "\r\n" } else if src.contains("\r") && !src.contains("\n") { "\r" } else { "\n" }
+    let depth = 0u64
+    let hanging: Vec<(u64, u64)> = []
+    for i in 0..ts.len {
+        let t = ts[i]
+        let closing = t.kind is blood.Tok.Punct { p: .RBrace | .RBracket | .RParen }
+        while !hanging.is_empty() {
+            let (until, level) = hanging[hanging.len() - 1]
+            if until > i && (!closing || level < depth) { break }
+            hanging.truncate(hanging.len() - 1)
+        }
+        let lo = t.span.lo.to_u64()
+        let hi = t.span.hi.to_u64()
+        let join = i > 0 && t.newline && ((ts[i - 1].text == "}" && t.text == "else")
+            || (plan[i - 1].binary && plan[i - 1].line && (ts[i - 1].text == "&&" || ts[i - 1].text == "||")))
+            && !src[prev..lo].contains("//")
+        let line = !join && push_gap(mut out, src, prev, lo, depth + hanging.len(), i == 0)?
+        if t.kind is .End { break }
+        if closing && depth > 0 { depth -= 1 }
+        if line || plan[i].line {
+            if !line { push_source(mut out, 0, eol)? }
+            out.column = 0
+            let end = plan[i].until
+            if end > i && (hanging.is_empty() || end < hanging[hanging.len() - 1].0) { hanging.push((end, depth)) }
+            push_source(mut out, depth + hanging.len(), src[lo..hi])?
+        } else {
+            if plan[i].space { push_source(mut out, 0, " ")? }
+            push_source(mut out, 0, src[lo..hi])?
+        }
+        let step = plan[i]
+        match step.kind {
+            .Header { end } => layout_header(ts, mut plan, i, end, out.column)
+            .Conditional { end } => layout_choice(ts, mut plan, i, end, out.column)
+            _ => ()
+        }
+        if step.chain_end > i { layout_chain(ts, mut plan, i, step.chain_end, out.column, false) }
+        if step.logical_end > i { layout_chain(ts, mut plan, i, step.logical_end, out.column, true) }
+        if plan[i].mate > i {
+            layout_group(ts, mut plan, i, out.column)
+            depth += 1
+        }
+        if plan[i].comma {
+            push_source(mut out, 0, ",")?
+            out.commas.push(i.to_u32())
+        }
+        prev = hi
+    }
+    out
 }
 
 /// The lexer leaves only whitespace and ordinary line comments between tokens.
 /// A comment before a closer still belongs to the inner block. Copy through its
 /// last byte, even trailing spaces, and leave indentation of the next token to
 /// the caller. The End token gives us the final gap even in a comment-only file.
-priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u32, first: bool) -> bool fails { blood.Rejected } {
+priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u64, first: bool) -> bool fails { blood.Rejected } {
     let at = start
     let line_start = first
     loop {
         let ws = at
         while at < end && (src.byte(at) == ' ' || src.byte(at) == '\t') { at += 1 }
         if at == end {
-            if !line_start && end < src.len() { push_source(mut out, 0, src[ws..end])? }
             return line_start
         }
         let b = src.byte(at)
@@ -107,21 +132,4 @@ priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u
             line_start = false
         }
     }
-}
-
-/// A successful reparse alone misses changes like `apply(a\n-1)` becoming
-/// subtraction. The parser also observes adjacency (e.g. before a pattern dot).
-/// With fixed tokens identified by kind, the lexer retains all other spellings
-/// in text, including doc tokens in their original position before the target.
-priv fn same_syntax(before: [blood.LexToken], after: [blood.LexToken]) -> bool {
-    if before.len != after.len { return false }
-    for i in 0..before.len {
-        let a = before[i]
-        let b = after[i]
-        if a.kind != b.kind || a.text != b.text || a.newline != b.newline { return false }
-        if i > 0 && !(a.kind is .End) {
-            if (before[i - 1].span.hi == a.span.lo) != (after[i - 1].span.hi == b.span.lo) { return false }
-        }
-    }
-    true
 }

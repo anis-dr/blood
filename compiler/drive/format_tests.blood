@@ -5,12 +5,12 @@ test "eval-dx: fmt checks without writing, commits once and refuses invalid sour
         let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(tmp.path(), "test.blood")
-        let src = GUIDE_PKG_SOURCE.replace("    ", "")
+        let src = "fn f(a:u64){call(a,2)}"
         std.sys.write_text(path, src)?
         assert exec_fmt(path, .DryRun).1 == 1
         assert std.sys.Fs.read_text(path)? == src
         assert exec_fmt(path, .Commit).1 == 0
-        assert std.sys.Fs.read_text(path)? == GUIDE_PKG_SOURCE
+        assert std.sys.Fs.read_text(path)? == "fn f(a: u64) {\n  call(a, 2)\n}"
         assert exec_fmt(path, .DryRun).1 == 0
         assert exec_fmt(path, .Commit) == ("", 0u8)
         let invalid = "fn f() {\nx"

@@ -10,7 +10,7 @@ test "format preserves scripts, docs, intervening comments and CRLF" {
     let bom = std.text.from_scalar(0xfeff)
     let header = "${bom}#!/usr/bin/env blood  \r\n"
     let src = "  /// naïve 🩸  \r\n  // { note }  \r\n fn f() {  \r\n\twork()  // ]  \r\n  \r\n// end  \r\n  } \t"
-    let want = "/// naïve 🩸  \r\n// { note }  \r\nfn f() {\r\n    work()  // ]  \r\n\r\n    // end  \r\n}"
+    let want = "/// naïve 🩸  \r\n// { note }  \r\nfn f() {\r\n  work()  // ]  \r\n\r\n  // end  \r\n}"
     assert_format("$header$src", "$header$want")?
     let tree = blood.parse(format_source("$header$src")?)?
     assert tree.docs.len() == 1
@@ -25,17 +25,17 @@ test "format leaves raw, quoted and interpolated block strings opaque" {
     let body = "let s = \"\"\"\n  🩸 // {  \n  $${call(\"}\")}\n  \"\"\""
     let raw = "let r = r#\"{\n//  \n}\"#"
     let quoted = "let q = \"[\n  // ]  \""
-    assert_format("fn f() {\n$body\n$raw\n$quoted\n}", "fn f() {\n    $body\n    $raw\n    $quoted\n}")?
+    assert_format("fn f() {\n$body\n$raw\n$quoted\n}", "fn f() {\n  $body\n  $raw\n  $quoted\n}")?
 }
 
 test "format indents effects, closures and nested match arms" {
     assert_format("fn f() needs {\nS\n} fails { E } {\nxs.map { x =>\nmatch x {\n.Some(y) => {\ny\n},\n.None => 0\n}\n}\n}\n",
-        "fn f() needs {\n    S\n} fails { E } {\n    xs.map { x =>\n        match x {\n            .Some(y) => {\n                y\n            },\n            .None => 0\n        }\n    }\n}\n")?
+        "fn f()\n  needs {\n    S,\n  }\n  fails { E }\n{\n  xs.map { x =>\n    match x {\n      .Some(y) => {\n        y\n      },\n      .None => 0,\n    }\n  }\n}\n")?
 }
 
 test "format preserves tight minus arguments and a separate bracket statement" {
     let got = format_source("fn f() {\napply(a\n-1)\n[b]\n}")?
-    assert got == "fn f() {\n    apply(a\n        -1)\n    [b]\n}"
+    assert got == "fn f() {\n  apply(\n    a\n    -1\n  )\n  [b]\n}"
     let tree = blood.parse(got)?
     let split = false
     let list = false
@@ -48,9 +48,7 @@ test "format preserves tight minus arguments and a separate bracket statement" {
         }
     }
     assert split && list
-    let tokens = blood.parse_lex_for_parse("a\n-1")?
-    assert !same_syntax(tokens, blood.parse_lex_for_parse("a -1")?)
-    assert !same_syntax(tokens, blood.parse_lex_for_parse("a\n- 1")?)
+    assert format_source(got)? == got
 }
 
 test "format refuses malformed source and detached docs" {
@@ -61,7 +59,7 @@ test "format refuses malformed source and detached docs" {
 
 test "format indents parsed continuations without treating variants as receivers" {
     assert_format("fn f() {\nlet ok = a\n&& b ||\nc\nxs\n.map(f)\n}",
-        "fn f() {\n    let ok = a\n        && b ||\n        c\n    xs\n        .map(f)\n}")?
+        "fn f() {\n  let ok = a\n    && b\n    || c\n  xs\n    .map(f)\n}")?
 }
 
 test "format bounds input and expansion for tokens and comment-only gaps" {
@@ -75,6 +73,49 @@ test "format bounds input and expansion for tokens and comment-only gaps" {
 
 test "format carries a continuation through a call but stops before the if body" {
     let src = "fn f() {\nlet req = build()\n.with_options(\nvalue,\n)?\nif ok\n&& check(\nreq,\n) {\nrun()\n}\n}"
-    let want = "fn f() {\n    let req = build()\n        .with_options(\n            value,\n        )?\n    if ok\n        && check(\n            req,\n        ) {\n        run()\n    }\n}"
+    let want = "fn f() {\n  let req = build()\n    .with_options(\n      value,\n    )?\n  if ok\n    && check(\n      req,\n    ) {\n    run()\n  }\n}"
     assert_format(src, want)?
+}
+
+test "format nests catch arms and breaks a call around a record" {
+    assert_format("fn f(){let x=open() catch { e=>{\nreport(e)\nreturn\n} }}",
+        "fn f() {\n  let x = open() catch {\n    e => {\n      report(e)\n      return\n    }\n  }\n}")?
+    assert_format("fn save(){put(mut db,Row {a:1,b:2 // keep  \nc:3},limit)} // EOF",
+        "fn save() {\n  put(\n    mut db,\n    Row {\n      a: 1,\n      b: 2, // keep  \n      c: 3,\n    },\n    limit,\n  )\n} // EOF")?
+}
+
+test "format breaks a whole conditional chain and leaves short value choices flat" {
+    assert_format("fn f(){let v=if a{1}else if b{2}\nelse{3}\nif ready{start();run()}else{wait()}\nif ok{v}else{0}}",
+        "fn f() {\n  let v = if a {\n    1\n  } else if b {\n    2\n  } else {\n    3\n  }\n  if ready {\n    start();\n    run()\n  } else {\n    wait()\n  }\n  if ok { v } else { 0 }\n}")?
+    assert_format("fn f(){if x{a()}else{b()}\nif y{return 1}else{2}}",
+        "fn f() {\n  if x {\n    a()\n  } else {\n    b()\n  }\n  if y {\n    return 1\n  } else {\n    2\n  }\n}")?
+}
+
+test "format distinguishes ranges, updates, labels and grouped values" {
+    assert_format("fn f(){let a=S {x:1\n..base}\nlet b=S {x:1..end}\nuse(a,label:(b))\n(c)\n[d]}",
+        "fn f() {\n  let a = S {\n    x: 1,\n    ..base\n  }\n  let b = S { x: 1..end }\n  use(a, label: (b))\n  (c)\n  [d]\n}")?
+    assert_format("fn f(){let x=0..=n\nlet y=data[..=n]\nfor i in 0..=10{total+=i}}",
+        "fn f() {\n  let x = 0..=n\n  let y = data[..=n]\n  for i in 0..=10 {\n    total += i\n  }\n}")?
+    assert_format("fn f(){call((\nvalue\n),label:true)}",
+        "fn f() {\n  call(\n    (\n      value\n    ),\n    label: true,\n  )\n}")?
+}
+
+test "format fits return types and hangs contract and effect clauses" {
+    assert_format("pub fn compute(first:Entry,second:Entry,options:CalculationOptions)->Option<CalculationResult>{result}",
+        "pub fn compute(\n  first: Entry,\n  second: Entry,\n  options: CalculationOptions,\n) -> Option<CalculationResult> {\n  result\n}")?
+    assert_format("fn read(x:u64) needs {Fs} fails {Err} requires x>0 ensures {r=>r>0}{x}",
+        "fn read(x: u64)\n  needs { Fs }\n  fails { Err }\n  requires x > 0\n  ensures { r => r > 0 }\n{\n  x\n}")?
+}
+
+test "format breaks only the operators belonging to each chain" {
+    assert_format("fn f(){first_condition &&\n(second_condition ||\nthird_condition) && (x-y).to_f64()>0}",
+        "fn f() {\n  first_condition\n    && (\n      second_condition\n        || third_condition\n    )\n    && (x - y).to_f64() > 0\n}")?
+    assert_format("fn f(){client.request(important_document).with_header(key,value).with_options(token,timeout)}",
+        "fn f() {\n  client.request(important_document)\n    .with_header(key, value)\n    .with_options(token, timeout)\n}")?
+}
+
+test "format compares syntax even when both versions parse" {
+    let a = "fn f() { apply(a\n-1) }"
+    let b = "fn f() { apply(a -1) }"
+    assert !same_syntax(a, blood.parse_lex(a)?, blood.parse(a)?, b, blood.parse_lex(b)?, [], blood.parse(b)?)
 }

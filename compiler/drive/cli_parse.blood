@@ -1042,7 +1042,7 @@ pub const EVERYDAY_VERBS: [EverydayVerb; 13] = [
     EverydayVerb { verb: "build", blurb: "compile binary, shared lib, wasm, or IR (-o, --dev, --opt, --lto, --pgo, --asan/--tsan/--ubsan)" },
     EverydayVerb { verb: "run", blurb: "build and run an entry or .blood script (--release, -- ARGS...)" },
     EverydayVerb { verb: "lint", blurb: "soundness, style & dead-code lints (--fix)" },
-    EverydayVerb { verb: "fmt", blurb: "indent a source file in place (--check reports changes without writing)" },
+    EverydayVerb { verb: "fmt", blurb: "format a source file in place (--check reports changes without writing)" },
     EverydayVerb { verb: "map", blurb: "workspace tree, module deps & outline (many PATH|GLOB)" },
     EverydayVerb { verb: "show", blurb: "inspect symbols in one call: source, --sig, --callers" },
     EverydayVerb { verb: "profile", blurb: "1-screen runtime + compiler performance diagnosis" },
