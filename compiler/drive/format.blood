@@ -38,20 +38,31 @@ priv fn exec_fmt(paths: [str], apply: Apply, patch: bool) -> (str, u8) needs { s
 
 priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, apply: Apply, patch: bool) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
     let flavor = std.path.host_flavor()
-    let clean = std.path.normalize_in(flavor, raw)
-    let rel = std.path.relative_in(flavor, cwd, clean)
-    let path = if rel.starts_with("../") || rel == ".." { clean.clone() } else { rel }
+    // Validate every directory component before lexical normalization can
+    // erase it. In particular file/.., missing/.. and file/ are not paths
+    // to a directory, even when the normalized spelling names one.
     if explicit {
-        let ancestor = if raw.starts_with("/") { "/" } else { "." }
-        for part in raw.split("/") {
-            if part.is_empty() || part == "." { continue }
-            ancestor = std.path.join(ancestor, part)
-            if ws_kind_at(ancestor) is .Some(.Symlink) { return ("fmt: $path contains a symbolic link\n", 2) }
+        for i in 1..raw.len() {
+            if !std.path.is_sep_in(flavor, raw.byte(i)) || std.path.is_sep_in(flavor, raw.byte(i - 1)) { continue }
+            if flavor is .Windows && i == 2 && raw.byte(1) == ':' { continue }
+            let parent = raw[0..i]
+            match ws_kind_at(parent) {
+                .Some(.Dir) => ()
+                .Some(.Symlink) => return ("fmt: $raw contains a symbolic link\n", 2)
+                _ => return ("fmt: $parent is not an accessible directory\n", 2)
+            }
         }
     }
+    let clean = std.path.normalize_in(flavor, raw)
+    let rel = std.path.relative_in(flavor, cwd, clean)
+    let outside = rel.starts_with("../") || rel == ".." || std.path.is_abs_in(flavor, rel)
+        || (flavor is .Windows && rel.starts_with("..\\"))
+    if patch && outside { return ("fmt: --diff requires paths inside the working directory: $clean\n", 2) }
+    let path = if outside { clean.clone() } else { rel }
     let stat = try { std.sys.Fs.lstat(clean)? } catch {
         std.sys.IoError { kind, .. } => return ("fmt: $path: ${kind.message()}\n", 2)
     }
+    if stat.kind is .Symlink && explicit { return ("fmt: $path is a symbolic link\n", 2) }
     if stat.kind is .Symlink { return ("", 0) }
     if !seen.insert_str_view(clean) { return ("", 0) }
     if stat.kind is .Dir {
@@ -118,7 +129,7 @@ priv fn fmt_text(path: str, src: str, apply: Apply, patch: bool) -> (str, u8) {
     if apply is .Commit { return (out, 0) }
     if src == out { return ("", 0) }
     if patch {
-        let label = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+        let label = if std.path.host_flavor() is .Windows { path.replace("\\", "/") } else { path.clone() }
         let bytes = diff.format_unified(src, out, "a/$label", "b/$label", 3)
         let text = bytes_to_utf8(std.bytes.Bytes.into_vec(move bytes)) ?? return ("fmt: cannot render diff for $path\n", 2)
         return (text, 1)

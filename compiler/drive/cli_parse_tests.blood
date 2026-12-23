@@ -900,7 +900,8 @@ test "cli_parse: fmt accepts multiple paths or stdin and never opens a store" {
     assert pa(["fmt", "--diff", "a", "b"])?.cmd is Command.Fmt { paths, patch: true, apply: .DryRun } && paths == ["a", "b"]
     assert pa(["fmt", "--stdin"])?.cmd is Command.Fmt { paths, .. } && paths == ["-"]
     assert verb_store_policy("fmt") is .NoStore && !verb_identity("fmt")
-    let invalid: Vec<Vec<str>> = [["fmt"], ["fmt", "-", "b"], ["fmt", "--write", "a"], ["fmt", "--frozen", "a"]]
+    assert try { let _ = pa(["fmt"])?; false } catch { e => e is CliError.MissingOperand { verb: "fmt", .. } }
+    let invalid: Vec<Vec<str>> = [ ["fmt", "-", "b"], ["fmt", "--write", "a"], ["fmt", "--frozen", "a"]]
     for args in invalid {
         assert (try pa(args)).is_err()
     }

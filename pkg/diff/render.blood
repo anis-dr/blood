@@ -58,6 +58,18 @@ priv fn push_quoted_label(mut out: std.bytes.Bytes, label: [u8]) {
     out.push_byte('"')
 }
 
+/// Tabs introduce timestamps in unified headers. Quote control bytes,
+/// whitespace and C escapes so readers recover the complete file name.
+priv fn push_patch_title(mut out: std.bytes.Bytes, prefix: str, label: [u8]) {
+    out.push_str(prefix)
+    let quote = false
+    for c in label {
+        if c <= ' ' || c == 127 || c == '"' || c == '\\' { quote = true; break }
+    }
+    if quote { push_quoted_label(mut out, label) } else { out.push_bytes(label) }
+    out.push_byte('\n')
+}
+
 /// Append one patch header line (`prefix`, `label`, and `\n`), C-quoting `label` when it contains
 /// `\n` or `\r` so a label cannot inject a second header or hunk line.
 pub fn push_title(mut out: std.bytes.Bytes, prefix: str, label: [u8], color: bool) {

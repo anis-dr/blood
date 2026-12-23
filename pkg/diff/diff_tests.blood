@@ -1562,11 +1562,15 @@ test "push_title quotes labels with line breaks so header-like names round trip"
     assert patch_is(p_cr, "--- \"a\\r--- b\"\n+++ \"b\\r\\n\\\"q\\\\s\\\"\\t\\000\\a\\b\\v\\f\\177\"\n@@ -2 +2 @@\n-two\n+TWO\n")
     assert applied_is(base, p_cr, want)
 
-    // Raw non-UTF-8 label with a newline uses GNU octal escapes; without a newline it stays raw.
+    let tab = format_unified(base, want, "a/a\tb.blood", "b/a\tb.blood", 0)
+    assert patch_is(tab, "--- \"a/a\\tb.blood\"\n+++ \"b/a\\tb.blood\"\n@@ -2 +2 @@\n-two\n+TWO\n")
+    assert applied_is(base, tab, want)
+
+    // Plain non-UTF-8 labels stay raw unless they require quoting.
     let raw_nl: std.bytes.Bytes = std.bytes.Bytes.new()
     raw_nl.push_str("a\n"); raw_nl.push_byte(0xFFu8); raw_nl.push_str("--- b")
     let raw_ok: std.bytes.Bytes = std.bytes.Bytes.new()
-    raw_ok.push_str("plain \"q\" \\s\t"); raw_ok.push_byte(0xFEu8)
+    raw_ok.push_str("plain"); raw_ok.push_byte(0xFEu8)
     let p_raw = format_unified_raw(base, want, raw_nl.view_of(), raw_ok.view_of(), 0)
     assert applied_is(base, p_raw, want)
     let want_raw: std.bytes.Bytes = std.bytes.Bytes.new()

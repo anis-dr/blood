@@ -921,7 +921,8 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
             let paths: Vec<str> = []
             if split.switches.contains("--stdin") { paths.push("-") }
             while cursor_next(mut pos) is .Some(path) { paths.push(path) }
-            if paths.is_empty() || (paths.len() > 1 && paths.contains("-")) {
+            if paths.is_empty() { fail CliError.MissingOperand { verb: "fmt", what: "PATH or stdin (-)" } }
+            if paths.len() > 1 && paths.contains("-") {
                 fail CliError.BadOperand { verb: "fmt", arg: "-", want: "one or more paths or stdin alone" }
             }
             let patch = split.switches.contains("--diff")
