@@ -1,0 +1,140 @@
+namespace blood.print
+
+/// Generate both sides from a small grammar. Expected text uses literal
+/// columns, punctuation and attachment, independent of the layout engine.
+pub struct FormatExample {
+    pub path: str
+    pub input: str
+    pub expected: str
+}
+
+pub const FORMAT_FAMILIES: u64 = 14
+
+pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
+    let gap = if t.bool() { "   " } else { "\t" }
+    let n = t.pick(100)
+    let note = "// 界$n"
+    let path = "a.blood"
+    let (raw, want) = match family {
+        0 => {
+            let suffix = if t.bool() { "[0]" } else { "(1)" }
+            ("if a{if b{x}else{y}}else if c{d}else{e}$suffix",
+                "if a {\n    if b { x } else { y }\n  } else if c {\n    d\n  } else {\n    e\n  }$suffix")
+        }
+        1 => {
+            let op = if t.bool() { "+" } else { "-" }
+            ("a$gap$op$gap$n*b==c&&d", "a $op $n * b == c && d")
+        }
+        2 => ("xs.map { x=>x+$n }", "xs.map { x => x + $n }")
+        3 => ("match x{.Some(y) if y>$n=>y+2,_=>0}",
+            "match x {\n    .Some(y) if y > $n => y + 2,\n    _ => 0,\n  }")
+        4 => {
+            let dot = if t.bool() { "." } else { "" }
+            let rest = if dot.is_empty() { "." } else { "" }
+            ("a()$dot$gap$note\n${rest}chain().foo()", "a()$dot $note\n    ${rest}chain().foo()")
+        }
+        5 => ("work($n,$gap$note\n2)", "work(\n    $n, $note\n    2,\n  )")
+        6 => ("work(\n$note\n)", "work(\n    $note\n  )")
+        7 => {
+            let words = ["view", "in", "is", "defer", "errdefer"]
+            let word = words[t.pick(5)]
+            ("let y=$word($n,);let z=$word[0]", "let y = $word($n);\n  let z = $word[0]")
+        }
+        8 => ("apply(a\n-1)\n[$n]", "apply(\n    a\n    -1\n  )\n  [$n]")
+        9 => {
+            path = "package.blood"
+            ("Package{name:\"p$n\",deps:[Dep{name:\"lib\"}]}", "Package { name: \"p$n\", deps: [Dep { name: \"lib\" }] }")
+        }
+        10 => {
+            let skip = "// fmt: skip\n${gap}fn keep( ){$n}"
+            ("$skip\n///doc$n\nfn g(){1}", "$skip\n\n/// doc$n\nfn g() {\n  1\n}")
+        }
+        12 => {
+            path = "workspace.blood"
+            ("Workspace{members:[\"pkg/p$n\",\"apps/a\"]}", "Workspace { members: [\"pkg/p$n\", \"apps/a\"] }")
+        }
+        13 => {
+            let input = "$n"
+            let output = "$n"
+            let count = 2 + t.pick(3)
+            for i in 0..count {
+                let left = if t.bool() { "\t" } else { "" }
+                let right = if t.bool() { "   " } else { "" }
+                match t.pick(4) {
+                    0 => {
+                        input = "f($left$input,$right$i,)"
+                        output = "f($output, $i)"
+                    }
+                    1 => {
+                        input = "[$left$i,$right$input]"
+                        output = "[$i, $output]"
+                    }
+                    2 if output.len() < 22 => {
+                        input = "if c{$left$input}else{$right$i}"
+                        output = "if c { $output } else { $i }"
+                    }
+                    _ => {
+                        input = "($input$left+$right$i)"
+                        output = "($output + $i)"
+                    }
+                }
+            }
+            (input, output)
+        }
+        _ => {
+            // 'g(', ', ', quoted double-cell scalar, ')' cost nine cells.
+            let depth = t.pick(4)
+            let cells = 68 + t.pick(3) - 2 * depth
+            let name = std.text.repeat("x", cells)
+            let indent = std.text.repeat("  ", 1 + depth)
+            let input = "g($name,\"界\")"
+            let output = if cells + 9 + indent.len() <= 80 { "g($name, \"界\")" }
+                else { "g(\n$indent  $name,\n$indent  \"界\",\n$indent)" }
+            for i in 0..depth {
+                let outer = std.text.repeat("  ", depth - i)
+                input = "if ok{$input}"
+                output = "if ok {\n$outer  $output\n$outer}"
+            }
+            (input, output)
+        }
+    }
+    let input = if path != "a.blood" || family == 10 { "$raw\n" } else { "fn f( ){$gap$raw\n}" }
+    let expected = if path != "a.blood" || family == 10 { "$want\n" } else { "fn f() {\n  $want\n}\n" }
+    FormatExample { path, input: input.replace("\n", eol), expected: expected.replace("\n", eol) }
+}
+
+priv fn agrees(example: FormatExample) -> bool {
+    let data = example.path != "a.blood"
+    let first = format_document(example.input, data, .Explain) ?? return false
+    if first.text != example.expected { return false }
+    for line in first.text.lines() { if std.text.str_width(line.trim_view()) + line.len() - line.trim_start_view().len() > 80 { return false } }
+    let stable = format_document(first.text, data, .Source) ?? return false
+    let alt = if example.input.starts_with("// fmt: skip") { example.input.replace("g()", "g(  )") }
+        else { example.input.replace(",", ",  ").replace("{", "{\t").replace("(", "( ") }
+    if alt == example.input { return false }
+    let spaced = format_document(alt, data, .Source) ?? return false
+    stable.text == first.text && spaced.text == first.text
+}
+
+test "format generated grammar covers every production and line ending" {
+    let t = std.tape.fresh(1166)
+    for eol in ["\n", "\r\n"] {
+        for family in 0..FORMAT_FAMILIES {
+            let sample = format_example(mut t, family, eol)
+            assert format_document(sample.input, sample.path != "a.blood", .Source)?.text == sample.expected
+            assert agrees(sample)
+        }
+    }
+}
+
+test "format grammar differential" (seed: u64) {
+    let proof = verify.check(name: "format", seed: seed, trials: 32, shrink_replays: 256) { mut t =>
+        let family = t.pick(FORMAT_FAMILIES)
+        let eol = if t.bool() { "\n" } else { "\r\n" }
+        let sample = format_example(mut t, family, eol)
+        t.show("source", sample.input)
+        agrees(sample)
+    }
+    proof.assert_ok()
+    assert proof is .Sampled { accepted: 32, rejected: 0, masked: 0 }
+}

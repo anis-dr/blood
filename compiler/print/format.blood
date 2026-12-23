@@ -44,6 +44,8 @@ priv struct SourceLayout {
     priv text: str
     priv limit: u64
     priv column: u64 = 0
+    priv visits: u64 = 0
+    priv evaluations: u64 = 0
     priv trace: LayoutTrace = LayoutTrace {}
     priv commas: Vec<CommaEdit> = []
 }
@@ -109,6 +111,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
     let hanging: Vec<(u64, u64)> = []
     for i in 0..ts.len {
         if i < resume { continue }
+        out.visits += 1
         let t = ts[i]
         let closing = plan[i].closes
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
@@ -236,11 +239,13 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             while n > 0 && active[n - 1].kind is .Infix | .Receiver {
                 n -= 1
                 let last = active[n].end.to_u64()
+                out.evaluations += 1
                 active[n].expanded = chain_overflows(active[n].kind is .Receiver, ts, plan, i, last, out.column, explain, src, mut out.trace)
             }
         }
         let id = plan[i].group
         while id > 0 {
+            out.evaluations += 1
             let group = groups[id.to_u64() - 1]
             let last = group.end.to_u64()
             match group.kind {
@@ -255,6 +260,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             id = group.inner
         }
         if plan[i].mate.to_u64() > i {
+            out.evaluations += 1
             let layout = layout_group(ts, mut plan, i, out.column, (depth + hanging.len() + 1) * STYLE.indent.len())
             if explain { explain_group(mut out.trace, src, ts, plan, i, out.column, layout) }
             let indent = !plan[i].compact

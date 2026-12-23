@@ -161,3 +161,15 @@ test "fmt explains one file without writing and distinguishes a dash file from s
         assert std.sys.Fs.read_text(path)? == "fn f(){"
     }
 }
+
+test "fmt named stdin matches generated layouts and accepts their fixed points" {
+    let t = std.tape.fresh(1166)
+    for eol in ["\n", "\r\n"] {
+        for family in 0..blood.print.FORMAT_FAMILIES {
+            let sample = blood.print.format_example(mut t, family, eol)
+            let path = Option.Some(sample.path.clone())
+            assert fmt_text(path, sample.input, .Write) == (sample.expected.clone(), 0u8)
+            assert fmt_text(path, sample.expected, .Check) == ("", 0u8)
+        }
+    }
+}
