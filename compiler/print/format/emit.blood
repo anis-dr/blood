@@ -1,0 +1,69 @@
+namespace blood.print
+
+priv fn emit_space(mut out: SourceLayout, gap: Whitespace, eol: str) fails { blood.Rejected } {
+    match gap {
+        .Tight => ()
+        .Space => push_source(mut out, 0, " ")?
+        .Line => push_source(mut out, 0, eol)?
+        .Blank => {
+            push_source(mut out, 0, eol)?
+            push_source(mut out, 0, eol)?
+        }
+    }
+}
+
+/// Strip only the prefix the parser ignores. Preserve all Markdown content,
+/// including indented examples, lists, hard breaks and empty paragraphs.
+priv fn push_doc(mut out: SourceLayout, depth: u64, raw: str) fails { blood.Rejected } {
+    let content = blood.doc_line_content(raw)
+    if content.is_empty() {
+        push_source(mut out, depth, "///")?
+    } else {
+        push_source(mut out, depth, "/// ")?
+        push_source(mut out, 0, content)?
+    }
+}
+
+
+/// No fitting or break choices here. The same resolved operations produce
+/// the verified bytes in source and explanation modes.
+priv fn emit_layout(src: str, ts: [blood.SourceToken], doc: Document, move layout: Layout, limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
+    let out = SourceLayout { text: std.text.with_capacity(src.len()), limit, visits: layout.visits, evaluations: layout.evaluations, trace: move layout.trace }
+    push_source(mut out, 0, src[0..doc.start])?
+    let note = 0u64
+    let i = 0u64
+    while i < ts.len {
+        let op = layout.ops[i]
+        let lo = ts[i].span.lo.to_u64()
+        let hi = ts[i].span.hi.to_u64()
+        while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) == i {
+            let comment = doc.comments[note]
+            emit_space(mut out, comment.before, eol)?
+            push_source(mut out, layout.comment_indents[note].to_u64(), src[comment.span.lo.to_u64()..comment.span.hi.to_u64()])?
+            note += 1
+        }
+        if op.comma is .Omit {
+            out.commas.push(CommaEdit { at: i.to_u32(), remove: true })
+            i += 1
+            continue
+        }
+        emit_space(mut out, op.before, eol)?
+        match op.content {
+            .End => break
+            .Doc => push_doc(mut out, op.indent.to_u64(), src[lo..hi])?
+            .Text => push_source(mut out, op.indent.to_u64(), src[lo..hi])?
+            .Verbatim => {
+                i = op.until.to_u64()
+                push_source(mut out, 0, src[item_indent(src, lo)..ts[i - 1].span.hi.to_u64()])?
+                while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) < i { note += 1 }
+                continue
+            }
+        }
+        if op.comma is .Append {
+            push_source(mut out, 0, ",")?
+            out.commas.push(CommaEdit { at: i.to_u32(), remove: false })
+        }
+        i += 1
+    }
+    out
+}

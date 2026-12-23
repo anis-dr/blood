@@ -1,0 +1,54 @@
+namespace blood.print
+
+/// Look up the boundary in the lexer's longest-match table before
+/// deleting a gap. Adjacent tokens in the input already passed the lexer.
+priv fn punctuation_needs_gap(src: str, left: blood.SourceToken, right: blood.SourceToken) -> bool {
+    if left.span.hi == right.span.lo || !(left.kind is .Punct && right.kind is .Punct) { return false }
+    if left.span.hi - left.span.lo > 1 && !(left.kind is blood.Tok.Punct { p: .Range }) { return false }
+    let pair: [u8; 2] = [src.byte(left.span.hi.to_u64() - 1), src.byte(right.span.lo.to_u64())]
+    if pair[0] == '/' && (pair[1] == '/' || pair[1] == '*') { return true }
+    blood.token_fixed(pair, 0, 2) is .Some(token) && token.width > 1
+}
+
+priv fn layout_space(ts: [blood.SourceToken], nodes: [DocToken], i: u64) -> bool {
+    let a = ts[i - 1]
+    let b = ts[i]
+    let tight = a.span.hi == b.span.lo
+    if nodes[i].kind is .Index | .Call { return false }
+    if nodes[i].pipe_close || nodes[i - 1].kind is .Pipes || a.kind is blood.Tok.Punct { p: .Ellipsis } { return false }
+    if b.kind is blood.Tok.Punct { p: .RParen | .RBracket | .Comma | .Colon | .Semi } || b.kind is .Pin { return false }
+    if a.kind is blood.Tok.Punct { p: .LParen | .LBracket | .At | .Dollar | .Dot } { return false }
+    if a.kind is blood.Tok.Punct { p: .LBrace } { return !(b.kind is blood.Tok.Punct { p: .RBrace }) }
+    if b.kind is blood.Tok.Punct { p: .RBrace } { return true }
+    if b.kind is blood.Tok.Punct { p: .Assign } && blood.pratt_infix(a.kind) is .Some { return nodes[i - 1].closes || !tight }
+    if nodes[i].binary || nodes[i - 1].binary { return true }
+    if blood.pratt_prefix(a.kind) is .Some { return false }
+    if b.kind is blood.Tok.Punct { p: .Dot } {
+        return nodes[i].prefix || a.kind is blood.Tok.Punct { p: .Comma | .Colon | .Assign | .FatArrow | .Pipe | .Coalesce }
+            || a.kind is blood.Tok.Keyword { k: .Let | .Return | .Break | .Move | .Mut } || a.kind is blood.Tok.Context { k: .Is }
+    }
+    if nodes[i - 1].pipe_close || nodes[i].kind is .Pipes { return true }
+    if a.kind is blood.Tok.Punct { p: .Assign } && i > 1 && ts[i - 2].kind is blood.Tok.Punct { p: .Range } { return false }
+    if a.kind is blood.Tok.Punct { p: .Range } || b.kind is blood.Tok.Punct { p: .Range } { return b.kind is blood.Tok.Punct { p: .Range } && a.kind is blood.Tok.Punct { p: .Comma } }
+    if b.kind is blood.Tok.Punct { p: .Lt | .Gt | .Shr } || a.kind is blood.Tok.Punct { p: .Lt } { return false }
+    if b.kind is blood.Tok.Punct { p: .Question } { return a.kind is blood.Tok.Punct { p: .Colon | .FatArrow | .Plus } }
+    if a.kind is blood.Tok.Punct { p: .Question } && i > 1 && (ts[i - 2].kind is blood.Tok.Punct { p: .Colon | .Plus }) { return false }
+    if b.kind is blood.Tok.Punct { p: .LParen | .LBracket } {
+        if a.kind is blood.Tok.Keyword { k: .If | .While | .For | .Loop | .Return | .Break | .Let | .Match | .Mut | .Move | .View } { return true }
+        if a.kind is .Quoted || a.kind is blood.Tok.Punct { p: .Arrow | .FatArrow | .Colon | .Comma | .Assign | .Coalesce | .Semi | .Pipe } { return true }
+        if a.kind is blood.Tok.ExprHead { k: .Assert | .Fail | .Try } || a.kind is blood.Tok.Context { k: .Is | .In | .Defer | .Errdefer } { return true }
+        return false
+    }
+    if b.kind is .Quoted && a.kind is .Word { return !tight }
+    if a.kind is blood.Tok.Punct { p: .Pipe } || b.kind is blood.Tok.Punct { p: .Pipe } { return true }
+    true
+}
+
+/// Both the fit calculation and the renderer must use the side that
+/// already breaks. In particular, an inline comment after && keeps the
+/// operator and the comment on the left. A fixed gap with no newline
+/// after a comparison forbids inserting one there.
+priv fn leading_operator(ts: [blood.SourceToken], nodes: [DocToken], i: u64) -> bool {
+    if nodes[i + 1].breaks_chain { return false }
+    nodes[i].breaks_chain || ts[i + 1].fixed_gap || operator_leads(ts[i].kind)
+}

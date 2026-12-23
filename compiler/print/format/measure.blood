@@ -1,0 +1,166 @@
+namespace blood.print
+
+@derive(Copy)
+priv struct Measure {
+    priv flat: u64 = 0
+    priv width: u32 = 0
+    priv reason: BreakReason
+    priv nested: u8 = 0
+    priv multiline: bool = false
+    priv overlong: bool = false
+}
+
+@inline
+priv fn fits(column: u64, width: u64) -> bool {
+    column + width <= STYLE.columns
+}
+
+@inline
+priv fn indent_width(level: u64) -> u64 {
+    level * STYLE.indent.len()
+}
+
+/// Measure the flat alternative once. A hard break in any child prevents
+/// flattening the parent, including a call around a multiline literal.
+priv fn measure_groups(src: str, ts: [blood.SourceToken], nodes: [DocToken], comments: [Comment]) -> Vec<Measure> {
+    let sizes = Vec.with_capacity<Measure>(ts.len)
+    let note = 0u64
+    let stack: Vec<u64> = []
+    let flat = 0u64
+    for i in 0..ts.len {
+        let t = ts[i]
+        sizes.push(Measure { reason: nodes[i].reason })
+        let lo = t.span.lo.to_u64()
+        let hi = t.span.hi.to_u64()
+        let width = hi - lo
+        let hard = nodes[i].gap is .Hard
+        while note < comments.len && comment_gap(comments[note], nodes) == i {
+            let current = comments[note]
+            note += 1
+            if current.attachment is .Trailing {
+                let cells = 1 + std.text.str_width(src[current.span.lo.to_u64()..current.span.hi.to_u64()])
+                // A comment forces every enclosing delimiter to expand,
+                // including calls, records, closures and conditional arms.
+                // A comma stays with the preceding token even on the
+                // shortest closing line. Its comment keeps it out of the
+                // optional trailing-comma path.
+                let last = i - 1
+                let minimum = indent_width(stack.len()) + sizes[last].width.to_u64() + cells
+                if last > 0 && ts[last].kind is blood.Tok.Punct { p: .Comma | .Semi } && !nodes[last].comment {
+                    minimum += sizes[last - 1].width.to_u64()
+                }
+                if !fits(0, minimum) {
+                    sizes[i].overlong = true
+                } else {
+                    flat += cells
+                    sizes[i - 1].flat = flat
+                }
+            }
+        }
+        // Identifiers, numbers and fixed terminals are ASCII. Only literals
+        // and docs can contain non-ASCII scalars or an internal line break.
+        if t.kind is .Quoted | .Bytes | .CStr | .Char | .Doc {
+            let stop = std.bytes.find_byte2(src, lo, hi, '\n', '\r')
+            width = std.text.str_width(src[lo..stop])
+            sizes[i].multiline = stop < hi
+            hard = hard || sizes[i].multiline
+        }
+        // Measure the emitted punctuation. A trailing list comma costs
+        // nothing in the flat alternative. A forced record or arm break
+        // already owes a comma, even if the input used only a newline.
+        if !stack.is_empty() {
+            let parent = nodes[stack[stack.len() - 1]]
+            if !(sizes[stack[stack.len() - 1]].reason is .Fit) && parent.kind is .Record | .Arms && nodes[i - 1].field_end && !(t.kind is blood.Tok.Punct { p: .Comma }) { flat += 1 }
+            if !(nodes[i].punctuation is .Omit) && (!nodes[i].trailing || !(sizes[stack[stack.len() - 1]].reason is .Fit) && parent.kind is .Record) { flat += width }
+        } else { flat += width }
+        sizes[i].width = width.to_u32()
+        if nodes[i].space { flat += 1 }
+        sizes[i].flat = flat
+        if hard && !stack.is_empty() {
+            let parent = stack[stack.len() - 1]
+            if sizes[parent].reason is .Fit {
+                sizes[parent].reason = if nodes[i].comment { .Comment } else if t.separator { .Separator }
+                    else if t.fixed_gap { .Grammar } else if sizes[i].multiline { .Literal } else { .Required }
+            }
+        }
+        if nodes[i].mate.to_u64() > i {
+            stack.push(i)
+            let close = nodes[i].mate.to_u64()
+            if close > i + 1 && sizes[i].reason is .Fit {
+                let trailing = nodes[i].kind is .Concurrent && ts[close - 1].kind is blood.Tok.Punct { p: .Comma }
+                sizes[i].reason = group_rule(nodes[i].kind, trailing)
+            }
+        }
+        if nodes[i].closes {
+            let open = stack.pop() ?? continue
+            if nodes[open].kind is .Call | .Record && sizes[open].nested >= 2 && sizes[open].reason is .Fit
+                && flat - sizes[open].flat + 1 > STYLE.nested_columns {
+                sizes[open].reason = .Dense
+            }
+            if !stack.is_empty() && i > open + 1 && nodes[open].kind is .Call | .Record | .Choice {
+                let parent = stack[stack.len() - 1]
+                if sizes[parent].nested < 2 { sizes[parent].nested += 1 }
+            }
+            if !(sizes[open].reason is .Fit) && !stack.is_empty() {
+                let parent = stack[stack.len() - 1]
+                if sizes[parent].reason is .Fit { sizes[parent].reason = .Child }
+            }
+        }
+    }
+    sizes
+}
+
+/// Include the suffix that must stay on this line when its parent
+/// breaks, such as a trailing operator, arm arrow or generated comma.
+priv fn flat_through(ts: [blood.SourceToken], doc: Document, plan: [Placement], end: u64) -> u64 {
+    let tail = plan[end - 1]
+    if tail.suffix > 0 { return doc.sizes[end - 1].flat + tail.suffix.to_u64() }
+    let i = end
+    while i < ts.len {
+        if plan[i - 1].comma is .Append { return doc.sizes[i - 1].flat + 1 }
+        if plan[i].before is .Line | .Blank || plan[i].comma is .Omit || doc.nodes[i].comment || doc.nodes[i].gap is .Hard { break }
+        let next = ts[i].kind
+        if next is blood.Tok.Punct { p: .Comma } {
+            if !doc.nodes[i].trailing { return doc.sizes[i].flat }
+            return doc.sizes[i - 1].flat + 1
+        }
+        if next is blood.Tok.Punct { p: .LBrace } {
+            return if group_end(doc.nodes, i) == i + 1 { doc.sizes[i + 1].flat } else { doc.sizes[i].flat }
+        }
+        // A postfix call or index can split only after the opener.
+        // Empty calls have no split point at all.
+        if !doc.nodes[i].space && next is blood.Tok.Punct { p: .LParen | .LBracket } {
+            if group_end(doc.nodes, i) != i + 1 { return doc.sizes[i].flat }
+            i += 2
+            continue
+        }
+        // The first field access on a record has no receiver break.
+        if doc.nodes[i].receiver && !doc.nodes[i].method && i + 1 < ts.len && !doc.nodes[i + 1].comment {
+            i += 2
+            continue
+        }
+        if next is blood.Tok.Punct { p: .Question | .FatArrow } || next is blood.Tok.Keyword { k: .Else } || next is blood.Tok.Context { k: .Catch } {
+            i += 1
+            continue
+        }
+        if next is blood.Tok.Punct { p: .Semi | .Assign } || next is blood.Tok.Context { k: .Is }
+            || (doc.nodes[i].binary && !leading_operator(ts, doc.nodes, i)) { return doc.sizes[i].flat }
+        if doc.nodes[end - 1].pipe_close && !(next is blood.Tok.Punct { p: .RParen | .RBrace | .RBracket }) { return doc.sizes[i].flat }
+        break
+    }
+    doc.sizes[i - 1].flat
+}
+
+
+/// Only try a hanging assignment when the whole value can stay on that line.
+priv fn flat_value(ts: [blood.SourceToken], doc: Document, plan: [Placement], start: u64, end: u64) -> bool {
+    // A let-else fallback belongs to the binding, outside the value span.
+    // Splitting just before the value would strand the fallback at its indent.
+    if end < ts.len && ts[end].kind is blood.Tok.Keyword { k: .Else } { return false }
+    let i = start
+    while i < end {
+        if !(plan[i].reason is .Fit) || doc.sizes[i].multiline || plan[i].before is .Line | .Blank || doc.nodes[i].gap is .Hard { return false }
+        i = group_end(doc.nodes, i) + 1
+    }
+    true
+}

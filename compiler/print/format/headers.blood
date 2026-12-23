@@ -1,0 +1,67 @@
+namespace blood.print
+
+/// Include the return type in the parameter decision. Effects and contracts
+/// hang together if the whole signature cannot fit at its declaration column.
+priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, start: u64, end: u64, column: u64) {
+    let params = end
+    let clauses: Vec<u64> = []
+    let i = start
+    let separate = false
+    while i < end {
+        if doc.nodes[i].kind is .Signature {
+            params = i
+        }
+        if !(plan[i].reason is .Fit) { separate = true }
+        if ts[i].kind is blood.Tok.Keyword { k: .For } && !fits(column, doc.sizes[end].flat - doc.sizes[start].flat) {
+            plan[i].before = .Line
+            plan[i].until = end.to_u32()
+        }
+        if doc.nodes[i].clause {
+            clauses.push(i)
+            if doc.nodes[i].comment || ts[i].kind is blood.Tok.Keyword { k: .Requires | .Ensures } || ts[i].kind is blood.Tok.Context { k: .Where } { separate = true }
+        }
+        i = group_end(doc.nodes, i) + 1
+    }
+    // Keep a short void signature together. After a written result or
+    // layer service list, give each effect row its own continuation.
+    if clauses.len() > 1 && params < end && group_end(doc.nodes, params) + 1 < clauses[0] { separate = true }
+    let stop = if clauses.is_empty() { end } else { clauses[0] }
+    let brace = if stop == end && ts[end].kind is blood.Tok.Punct { p: .LBrace } {
+        if doc.nodes[end].mate.to_u64() == end + 1 { 3u64 } else { 2u64 }
+    } else { 0u64 }
+    if params < stop && !fits(column, doc.sizes[stop - 1].flat - doc.sizes[start].flat + brace) {
+        plan[params].reason = .Header
+    }
+    if !clauses.is_empty() && (separate || !fits(column, doc.sizes[end].flat - doc.sizes[start].flat)) {
+        for at in clauses { plan[at].before = .Line; plan[at].until = end.to_u32() }
+        if ts[end].kind is blood.Tok.Punct { p: .LBrace } { plan[end].before = .Line }
+    }
+}
+
+priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, start: u64, end: u64, column: u64, explain: bool, src: str, mut trace: LayoutTrace) {
+    if start > 0 && ts[start - 1].kind is blood.Tok.Keyword { k: .Else } { return }
+    let reason = plan[start].reason
+    let width = flat_through(ts, doc, plan, end) - doc.sizes[start].flat
+    let at = start + 1
+    while at < end {
+        if !(plan[at].reason is .Fit) { reason = plan[at].reason; break }
+        if doc.nodes[at].gap is .Hard { reason = .Required; break }
+        at = group_end(doc.nodes, at) + 1
+    }
+    let expand = !(reason is .Fit) || !fits(column, width)
+    if explain {
+        let lo = ts[start].span.lo.to_u64()
+        if reason is .Fit {
+            explain_width(mut trace, src, lo, "conditional", if expand { "multiline" } else { "inline" }, width, column)
+        } else {
+            let why = if reason is .Choice { "statement" } else if reason is .Body { "statements in branch" } else { rule_name(reason) }
+            decision(mut trace, src, lo, "conditional multiline ($why)")
+        }
+    }
+    if !expand { return }
+    let i = start + 1
+    while i < end {
+        if doc.nodes[i].kind is .Choice && plan[i].reason is .Fit { plan[i].reason = .Choice }
+        i = group_end(doc.nodes, i) + 1
+    }
+}

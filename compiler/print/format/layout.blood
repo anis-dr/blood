@@ -1,0 +1,230 @@
+namespace blood.print
+
+@derive(Copy, Eq)
+priv struct Frame {
+    priv kind: GroupKind
+    priv end: u32
+    priv expanded: bool = false
+}
+
+/// A delimiter closes after all expression groups ending at its token.
+/// A compact wrapper contributes no indentation.
+priv fn enter_group(mut stack: Vec<Frame>, mut depth: u64, frame: Frame) -> bool {
+    if !stack.is_empty() && stack[stack.len() - 1].end < frame.end { return false }
+    if frame.kind is .Delimited && frame.expanded { depth += 1 }
+    stack.push(frame)
+    true
+}
+
+priv fn leave_group(mut stack: Vec<Frame>, mut depth: u64, at: u64, delimiter: bool) -> Option<Frame> {
+    if stack.is_empty() { return .None }
+    let frame = stack[stack.len() - 1]
+    if (frame.kind is .Delimited) != delimiter || frame.end.to_u64() != at { return .None }
+    if delimiter && frame.expanded { depth -= 1 }
+    stack.truncate(stack.len() - 1)
+    .Some(frame)
+}
+
+priv struct Layout {
+    priv ops: Vec<Placement>
+    priv comment_indents: Vec<u32>
+    priv visits: u64 = 0
+    priv evaluations: u64 = 0
+    priv trace: LayoutTrace = LayoutTrace {}
+}
+
+priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document, explain: bool) -> Layout fails { blood.Rejected } {
+    let plan = Vec.with_capacity<Placement>(ts.len)
+    for i in 0..ts.len {
+        let node = doc.nodes[i]
+        let before = if node.gap is .Hard { Whitespace.Line } else { Whitespace.Tight }
+        plan.push(Placement { until: node.until, reason: doc.sizes[i].reason, comma: node.punctuation, before })
+    }
+    let out = Layout { ops: [], comment_indents: Vec.with_capacity<u32>(doc.comments.len()) }
+    let note = 0u64
+    let column = 0u64
+    let prev = doc.start
+    let depth = 0u64
+    let skip = 0u64
+    let resume = 0u64
+    let line_start = 0u64
+    let active: Vec<Frame> = []
+    let hanging: Vec<(u64, u64)> = []
+    for i in 0..ts.len {
+        if i < resume { continue }
+        out.visits += 1
+        let t = ts[i]
+        let closing = doc.nodes[i].closes
+        while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
+            let done = leave_group(mut active, mut depth, i, false) ?? fail blood.parse_gap(t.span.lo, "overlapping expression groups")
+            if done.kind is .Control { start } && done.end.to_u64() == i && line_start > start.to_u64()
+                && t.kind is blood.Tok.Punct { p: .LBrace } && doc.nodes[i].gap is .Soft {
+                plan[i].before = .Line
+                if explain { decision(mut out.trace, src, t.span.lo.to_u64(), "body on new line (multiline header)") }
+            }
+        }
+        let after_dot = i > 0 && doc.nodes[i - 1].receiver && doc.nodes[i].breaks_chain
+        if !active.is_empty() && (doc.nodes[i].wrap > 0 || doc.nodes[i].receiver || after_dot) {
+            let owner = active[active.len() - 1]
+            // A forced break on either side of a dot belongs to the
+            // entire chain, even if the preceding segment fit inline.
+            if owner.kind is .Receiver && (doc.nodes[i].receiver || after_dot) {
+                plan[i].until = owner.end
+                if doc.nodes[i].method && owner.expanded && !doc.nodes[i + 1].breaks_chain { plan[i].before = .Line }
+            }
+            if owner.kind is .Infix { level } && level == doc.nodes[i].wrap {
+                plan[i].until = owner.end
+                plan[i + 1].until = owner.end
+                if owner.expanded {
+                    if leading_operator(ts, doc.nodes, i) { plan[i].before = .Line } else { plan[i + 1].before = .Line }
+                }
+            }
+        }
+        while !hanging.is_empty() {
+            let (until, level) = hanging[hanging.len() - 1]
+            if until > i && (!closing || level < depth) { break }
+            hanging.truncate(hanging.len() - 1)
+        }
+        let lo = t.span.lo.to_u64()
+        let hi = t.span.hi.to_u64()
+        if plan[i].comma is .Omit {
+            prev = hi
+            continue
+        }
+        let end = plan[i].until.to_u64()
+        let hang = end > i && (hanging.is_empty() || end < hanging[hanging.len() - 1].0)
+        let indent = depth + hanging.len() + (if hang { 1 } else { 0 })
+        if doc.nodes[i].guard && doc.nodes[i].gap is .Soft {
+            let width = flat_through(ts, doc, plan, end) - doc.sizes[i - 1].flat
+            if !fits(column, width) { plan[i].before = .Line }
+            if explain { explain_width(mut out.trace, src, lo, "match guard", if plan[i].before is .Line | .Blank { "wrap" } else { "inline" }, width, column) }
+        }
+        if doc.nodes[i].value && end > i && !doc.nodes[i].comment && !(plan[i].before is .Line | .Blank) && doc.nodes[i].gap is .Soft {
+            let width = flat_through(ts, doc, plan, end) - doc.sizes[i - 1].flat
+            let assignment = ts[i - 1].kind is blood.Tok.Punct { p: .Assign }
+            let next = indent_width(indent)
+            let rest = width - (if doc.nodes[i].space { 1u64 } else { 0u64 })
+            if !fits(column, width) {
+                if assignment && fits(next, rest) && flat_value(ts, doc, plan, i, end) {
+                    plan[i].before = .Line
+                } else {
+                    // If the value needs internal breaks, keep its head beside the binding when possible.
+                    let head = i
+                    while head < end && doc.nodes[head].mate.to_u64() <= head && doc.nodes[head].wrap == 0 && !doc.nodes[head].method && !doc.sizes[head].multiline { head += 1 }
+                    if head == end || !fits(column, doc.sizes[head].flat - doc.sizes[i - 1].flat) { plan[i].before = .Line }
+                }
+            }
+            if explain && assignment {
+                if plan[i].before is .Line | .Blank {
+                    explain_width(mut out.trace, src, lo, "assignment", "break after =", rest, next)
+                } else if !flat_value(ts, doc, plan, i, end) {
+                    decision(mut out.trace, src, lo, "assignment keeps value head (structured or multiline value)")
+                } else {
+                    explain_width(mut out.trace, src, lo, "assignment", if fits(column, width) { "inline" } else { "wrap value" }, width, column)
+                }
+            }
+        }
+        if explain && doc.sizes[i].overlong {
+            decision(mut out.trace, src, prev, "allow overflow (attached comment cannot fit)")
+        }
+        while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) == i {
+            let comment = doc.comments[note]
+            let own_line = !(comment.before is .Space)
+            out.comment_indents.push(if own_line { indent.to_u32() } else { 0 })
+            if explain {
+                let why = if own_line { "comment on its own line" } else { "comment stays inline" }
+                decision(mut out.trace, src, comment.span.lo.to_u64(), "$why (preserve attachment)")
+            }
+            note += 1
+        }
+        let node = doc.nodes[i]
+        plan[i].before = if t.kind is .End || i == 0 && node.original is .Tight { node.original }
+            else { choose_gap(node.gap, plan[i].before is .Line | .Blank, node.space, node.original) }
+        if explain && t.newline && (t.separator || t.fixed_gap) {
+            let why = rule_name(if t.separator { .Separator } else { .Grammar })
+            decision(mut out.trace, src, lo, "keep newline ($why)")
+        }
+        if t.kind is .End { plan[i].content = .End; break }
+        if explain && doc.nodes[i].clause && t.kind is blood.Tok.Context { k: .Needs | .Fails } {
+            let choice = if plan[i].before is .Line | .Blank { "continuation (separate header clauses)" } else { "inline (header fits)" }
+            decision(mut out.trace, src, lo, "effect ${src[lo..hi]} $choice")
+        }
+        if explain && doc.nodes[i].paragraph { decision(mut out.trace, src, lo, "blank line before declaration") }
+        if skip < doc.skips.len() && i == doc.skips[skip].0 {
+            resume = doc.skips[skip].1
+            skip += 1
+            prev = ts[resume - 1].span.hi.to_u64()
+            plan[i].content = .Verbatim
+            plan[i].until = resume.to_u32()
+            while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) < resume {
+                out.comment_indents.push(0)
+                note += 1
+            }
+            if explain { decision(mut out.trace, src, lo, "declaration unchanged (// fmt: skip)") }
+            continue
+        }
+        if closing {
+            let _ = leave_group(mut active, mut depth, i, true) ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
+        }
+        let columns = doc.sizes[i].width.to_u64()
+        if plan[i].before is .Line | .Blank {
+            line_start = i
+            if hang { hanging.push((end, depth)) }
+            column = indent_width(depth + hanging.len()) + columns
+            plan[i].indent = (depth + hanging.len()).to_u32()
+
+        } else {
+            column += columns
+            if plan[i].before is .Space { column += 1 }
+        }
+        if t.kind is .Doc {
+            plan[i].content = .Doc
+            if explain { decision(mut out.trace, src, lo, "doc prefix (preserve Markdown content)") }
+        }
+        if doc.sizes[i].multiline {
+            line_start = i
+            let last = hi
+            while last > lo && src.byte(last - 1) != '\n' && src.byte(last - 1) != '\r' { last -= 1 }
+            column = std.text.str_width(src[last..hi])
+        }
+        if doc.nodes[i].breaks_chain {
+            // The continuation's indentation is known only after the gap.
+            let n = active.len()
+            while n > 0 && active[n - 1].kind is .Infix | .Receiver {
+                n -= 1
+                let last = active[n].end.to_u64()
+                out.evaluations += 1
+                active[n].expanded = chain_overflows(active[n].kind is .Receiver, ts, doc, plan, i, last, column, explain, src, mut out.trace)
+            }
+        }
+        let id = doc.nodes[i].group
+        while id > 0 {
+            out.evaluations += 1
+            let group = doc.groups[id.to_u64() - 1]
+            let frame = Frame { kind: group.kind, end: group.end }
+            let last = group.end.to_u64()
+            match group.kind {
+                .Delimited | .Control => ()
+                .Header => layout_header(ts, doc, mut plan, i, last, column)
+                .Conditional => layout_choice(ts, doc, mut plan, i, last, column, explain, src, mut out.trace)
+                .Infix | .Receiver => {
+                    frame.expanded = chain_overflows(group.kind is .Receiver, ts, doc, plan, i, last, column, explain, src, mut out.trace)
+                }
+            }
+            if !enter_group(mut active, mut depth, frame) { fail blood.parse_gap(t.span.lo, "crossing expression groups") }
+            id = group.inner
+        }
+        if doc.nodes[i].mate.to_u64() > i {
+            out.evaluations += 1
+            let layout = layout_group(ts, doc, mut plan, i, column, indent_width(depth + hanging.len() + 1))
+            if explain { explain_group(mut out.trace, src, ts, doc, plan, i, column, layout) }
+            let frame = Frame { kind: .Delimited, end: doc.nodes[i].mate, expanded: !(layout is .Wrapper) }
+            if !enter_group(mut active, mut depth, frame) { fail blood.parse_gap(t.span.lo, "crossing delimiter groups") }
+        }
+        if plan[i].comma is .Append { column += 1 }
+        prev = hi
+    }
+    if !active.is_empty() || depth != 0 || note != doc.comments.len() { fail blood.parse_gap(0, "unfinished layout") }
+    out.ops = move plan
+    out
+}
