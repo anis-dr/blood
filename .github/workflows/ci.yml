@@ -611,7 +611,7 @@ jobs:
           set -eu
           compiler="$RUNNER_TEMP/blood-pr"
           "$compiler" fmt --check compiler/print/format/smoke_tests.blood
-          "$compiler" --frozen test compiler/{drive,lsp,print}/format_tests.blood compiler/print/format/smoke_tests.blood
+          "$compiler" --frozen test compiler/{drive,lsp,print}/format_tests.blood compiler/print/format/*_tests.blood
           sample="$RUNNER_TEMP/format-sample"
           mkdir -p "$sample"
           cp package.blood workspace.blood compiler/check/fails.blood std/perf.blood "$sample/"

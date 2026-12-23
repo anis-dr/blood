@@ -103,11 +103,18 @@ pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
     FormatExample { path, input: input.replace("\n", eol), expected: expected.replace("\n", eol) }
 }
 
+priv fn expected_layout(example: FormatExample, actual: str) -> bool {
+    if actual != example.expected { return false }
+    for line in actual.lines() {
+        if std.text.str_width(line.trim_view()) + line.len() - line.trim_start_view().len() > 80 { return false }
+    }
+    true
+}
+
 priv fn agrees(example: FormatExample) -> bool {
     let data = example.path != "a.blood"
     let first = format_document(example.input, data, .Explain) ?? return false
-    if first.text != example.expected { return false }
-    for line in first.text.lines() { if std.text.str_width(line.trim_view()) + line.len() - line.trim_start_view().len() > 80 { return false } }
+    if !expected_layout(example, first.text) { return false }
     let stable = format_document(first.text, data, .Source) ?? return false
     let alt = if example.input.starts_with("// fmt: skip") { example.input.replace("g()", "g(  )") }
         else { example.input.replace(",", ",  ").replace("{", "{\t").replace("(", "( ") }
@@ -128,7 +135,9 @@ test "format generated grammar covers every production and line ending" {
 }
 
 test "format grammar differential" (seed: u64) {
-    let proof = verify.check(name: "format", seed: seed, trials: 32, shrink_replays: 256) { mut t =>
+    // Both postfixes of an if/else ladder, then a nested 81-cell call.
+    let pinned: Vec<str> = ["bt1_6_format_1_0_0_0_0_0", "bt1_6_format_2_0_1_1_0_1", "bt1_6_format_3_11_0_0_0_2_2"]
+    let proof = verify.check(name: "format", seed: seed, trials: 32, shrink_replays: 256, regress: pinned) { mut t =>
         let family = t.pick(FORMAT_FAMILIES)
         let eol = if t.bool() { "\n" } else { "\r\n" }
         let sample = format_example(mut t, family, eol)
@@ -136,5 +145,24 @@ test "format grammar differential" (seed: u64) {
         agrees(sample)
     }
     proof.assert_ok()
-    assert proof is .Sampled { accepted: 32, rejected: 0, masked: 0 }
+    assert proof is .Sampled { accepted: 35, rejected: 0, masked: 0 }
+}
+
+test "format oracle catches a lost comment and an unmeasured line suffix" {
+    let note = "// ${std.text.repeat("x", 67)}"
+    let src = "fn f(){foo(a,b) $note\n}"
+    let sample = FormatExample { path: "a.blood", input: src.clone(), expected: "fn f() {\n  foo(\n    a,\n    b,\n  ) $note\n}\n" }
+    assert agrees(sample)
+    let (tree, ts) = parse_source(src, false)?
+    for drop in [true, false] {
+        let doc = document(src, token_index(ts), ts, tree)
+        assert doc.comments.len() == 1 && doc.comments[0].attachment is .Trailing
+        let owner = doc.comments[0].owner.to_u64()
+        if drop { doc.comments.clear() }
+        else { doc.sizes[owner].flat -= note.len() + 1 }
+        let layout = resolve_layout(src, ts, doc, false)?
+        let out = emit_layout(src, ts, doc, move layout, FORMAT_MAX_BYTES, "\n")?
+        if drop { assert !out.text.contains(note) } else { assert out.text.contains("foo(a, b) $note") }
+        assert !expected_layout(sample, out.text)
+    }
 }

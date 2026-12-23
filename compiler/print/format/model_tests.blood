@@ -1,0 +1,138 @@
+namespace blood.print
+
+/// Independent description of the observable stack. Endpoints range from
+/// one to three and at most three groups are live. Illegal pushes and pops
+/// must leave the stack unchanged.
+@derive(Copy, Eq, Hash)
+priv struct Slot {
+    priv end: u32
+    priv delimiter: bool
+    priv indents: bool
+}
+
+@derive(Eq, Hash)
+priv struct StackState {
+    priv slots: Vec<Slot> = []
+    priv mismatch: bool = false
+}
+
+@derive(Copy)
+priv enum StackAction {
+    Enter(Slot)
+    Leave { end: u32, delimiter: bool }
+    Break { rule: Gap, requested: bool }
+}
+
+@derive(Copy)
+priv enum StackModel { Sound, Reverse, IgnoreForbidden }
+
+priv fn as_frame(slot: Slot) -> Frame {
+    Frame { kind: if slot.delimiter { .Delimited } else { .Control { start: 0 } }, end: slot.end, expanded: slot.indents }
+}
+
+priv fn indentation(slots: [Slot]) -> u64 {
+    let level = 0u64
+    for slot in slots { if slot.indents { level += 1 } }
+    level
+}
+
+/// Apply each offered action to the actual engine and a simple sequence
+/// specification. Compare the result, every remaining frame and the depth.
+priv fn transition(model: StackModel, s: StackState, action: StackAction) -> StackState {
+    let expected = s.slots.clone()
+    let stack: Vec<Frame> = []
+    for slot in s.slots { stack.push(as_frame(slot)) }
+    let depth = indentation(s.slots)
+    let n = expected.len()
+    let mismatch = false
+    match action {
+        .Enter(slot) => {
+            let legal = n == 0 || slot.end <= expected[n - 1].end
+            if legal { expected.push(slot) }
+            let ok = enter_group(mut stack, mut depth, as_frame(slot))
+            if ok && n > 0 && model is .Reverse { stack.swap(0, n) }
+            mismatch = ok != legal
+        }
+        .Leave { end, delimiter } => {
+            let legal = n > 0 && expected[n - 1].end == end && expected[n - 1].delimiter == delimiter
+            if legal { expected.truncate(n - 1) }
+            let frame = leave_group(mut stack, mut depth, end.to_u64(), delimiter)
+            mismatch = (frame is .Some) != legal
+            if legal && frame != .Some(as_frame(s.slots[n - 1])) { mismatch = true }
+        }
+        .Break { rule, requested } => {
+            let input = if model is .IgnoreForbidden && rule is .Forbidden { Gap.Soft } else { rule }
+            let result = choose_gap(input, requested, true, .Tight)
+            let line = match rule { .Hard => true, .Forbidden => false, .Soft => requested }
+            let columns = if result is .Line { indent_width(depth) } else { 1u64 }
+            mismatch = columns != (if line { 2 * indentation(expected) } else { 1u64 })
+        }
+    }
+    if stack.len() != expected.len() || depth != indentation(expected) { mismatch = true }
+    else {
+        for i in 0..stack.len() {
+            let want = as_frame(expected[i])
+            if stack[i] != want { mismatch = true }
+        }
+    }
+    StackState { slots: expected, mismatch }
+}
+
+impl verify.Model<StackState, StackAction> for StackModel {
+    fn init(_m: Self, mut out: Vec<StackState>) { out.push(StackState {}) }
+
+    fn actions(_m: Self, s: StackState, mut out: Vec<StackAction>) {
+        for end in [1u32, 2u32, 3u32] {
+            if s.slots.len() < 3 {
+                out.push(.Enter(Slot { end, delimiter: false, indents: false }))
+                out.push(.Enter(Slot { end, delimiter: true, indents: false }))
+                out.push(.Enter(Slot { end, delimiter: true, indents: true }))
+            }
+            out.push(.Leave { end, delimiter: true })
+            out.push(.Leave { end, delimiter: false })
+        }
+        for rule in [Gap.Hard, Gap.Soft, Gap.Forbidden] {
+            out.push(.Break { rule, requested: true })
+            out.push(.Break { rule, requested: false })
+        }
+    }
+
+    fn step(m: Self, s: StackState, a: StackAction) -> Option<StackState> {
+        .Some(transition(m, s, a))
+    }
+
+    fn check(_m: Self, s: StackState, mut broken: Vec<verify.FailureId>) {
+        if s.mismatch { broken.push(verify.FailureId.invariant("layout", .Custom("transition"))) }
+    }
+}
+
+test "format finite stack transitions match the layout engine" {
+    let spec = verify.spec<StackModel, StackState, StackAction>(.Sound)
+    let explored = spec.try_explore(name: "layout", deadlock: true)
+    explored.verdict.assert_proved()
+    assert explored.verdict is .Proved { stats: .Graph { states: 334, edges: 4584, .. } }
+    assert spec.try_explore(max_depth: .Some(1)).verdict is .Bounded
+    for model in [StackModel.Reverse, StackModel.IgnoreForbidden] {
+        let mutant = verify.spec<StackModel, StackState, StackAction>(model)
+        let verdict = mutant.try_explore(name: "layout", deadlock: true).verdict
+        verify.breaks("layout", verdict, kind: .Some(.Custom("transition"))).assert_caught()
+    }
+}
+
+test "format stack fuzz" (seed: u64, mut t: std.Tape) {
+    let s = StackState {}
+    for i in 0..32 {
+        let end = 1 + t.pick(32)
+        let delimiter = t.bool()
+        let action = match t.pick(3) {
+            0 => StackAction.Enter(Slot { end: end.to_u32(), delimiter, indents: delimiter && t.bool() })
+            1 => StackAction.Leave { end: end.to_u32(), delimiter }
+            _ => {
+                let rules = [Gap.Hard, Gap.Soft, Gap.Forbidden]
+                StackAction.Break { rule: rules[t.pick(3)], requested: t.bool() }
+            }
+        }
+        s = transition(.Sound, s, action)
+        assert !s.mismatch
+    }
+}
