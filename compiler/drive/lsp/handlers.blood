@@ -421,6 +421,14 @@ priv fn lsp_def_location(
     .Some(blood.lsp.Location { uri, range })
 }
 
+priv fn lsp_format_edits(doc: blood.lsp.OpenDoc, encoding: blood.lsp.PositionEncoding, selection: Option<blood.lsp.Range>) -> Vec<blood.lsp.TextEdit> needs { std.sys.Fs, std.os.Libc } {
+    let buffer = blood.lsp.formatting_buffer(doc.uri) ?? return []
+    match fmt_resolve_buffer(buffer) {
+        .Format { path } => blood.lsp.buffer_edits(doc, encoding, selection, path)
+        .Ignore | .Refuse => []
+    }
+}
+
 priv fn lsp_handle_initialize(mut be: LspBackend, root_uri: Option<str>, root_path: Option<str>, encoding: blood.lsp.PositionEncoding) needs { std.os.Libc, std.sys.Fs } {
     be.encoding = encoding
     let cwd = blood.drive_core.call_cwd() ?? "/"
@@ -459,9 +467,7 @@ priv fn lsp_backend_handle(
             .None
         }
         .Formatting { id, doc, encoding, selection, token } => {
-            let path = fmt_buffer_path(blood.lsp.formatting_path(doc.uri))
-            let result = if (try blood.lsp.uri_to_path(doc.uri)) is .Ok && !(fmt_buffer_ignored(path) is .Ok(false)) { [] }
-                else { blood.lsp.formatting_edits(doc, encoding, selection, path) }
+            let result = lsp_format_edits(doc, encoding, selection)
             .Formatting { id, result, token }
         }
         .DidOpen { doc } => {

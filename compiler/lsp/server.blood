@@ -94,7 +94,7 @@ priv fn null_reply(move action: LspAction) -> LspReply {
         LspAction.Hover { id, token, .. } => LspReply.Hover { id, result: Option.None, token },
         LspAction.Definition { id, token, .. } => LspReply.Definition { id, result: Option.None, token },
         LspAction.Formatting { id, doc, encoding, selection, token } => {
-            let result = formatting_edits(doc, encoding, selection, formatting_path(doc.uri))
+            let result = formatting_edits(doc, encoding, selection)
             LspReply.Formatting { id, result, token }
         }
         LspAction.DocumentSymbols { id, token, .. } => LspReply.DocumentSymbols { id, result: [], token },
@@ -355,10 +355,19 @@ priv fn collect_open_docs(s: Server) -> Vec<OpenDoc> {
     docs
 }
 
-/// Untitled documents have no file name. Keep the URI for virtual files.
-pub fn formatting_path(uri: str) -> Option<str> {
-    if uri.starts_with("untitled:") { return .None }
-    .Some(uri_to_path(uri) ?? uri.clone())
+/// Decode the URI once. Virtual documents keep their name for grammar
+/// selection without treating it as a local path.
+pub fn formatting_buffer(uri: str) -> Option<blood.drive_core.FormatBuffer> {
+    if uri.starts_with("untitled:") { return .Some(.Untitled) }
+    let buffer = if (try uri_to_path(uri)) is .Ok(path) { blood.drive_core.FormatBuffer.File { path: path.clone() } }
+        else { blood.drive_core.FormatBuffer.Virtual { uri: uri.clone() } }
+    if buffer.supported() { .Some(move buffer) } else { .None }
+}
+
+/// The in-memory server has no filesystem. Its edits use the URI spelling.
+priv fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<Range>) -> Vec<TextEdit> {
+    let buffer = formatting_buffer(doc.uri) ?? return []
+    buffer_edits(doc, enc, selection, buffer.path())
 }
 
 /// LSP columns past the last scalar mean end of line. Reject positions
@@ -373,9 +382,8 @@ priv fn formatting_offset(doc: OpenDoc, pos: Position, enc: PositionEncoding) ->
 
 /// Format the current overlay only. The edit ends in the original document,
 /// including a possible final line break. The client owns applying the edit.
-pub fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<Range>, path: Option<str>) -> Vec<TextEdit> {
+pub fn buffer_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<Range>, path: Option<str>) -> Vec<TextEdit> {
     if doc.text.len() > blood.print.FORMAT_MAX_BYTES { return [] }
-    if path is .Some(file) && !blood.drive_core.format_path_supported(file) { return [] }
     let name = blood.drive_core.format_name(path, doc.text)
     if selection is .Some(range) {
         if range.start.line == range.end.line && range.start.character > range.end.character { return [] }

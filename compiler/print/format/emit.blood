@@ -30,8 +30,7 @@ priv fn emit_layout(src: str, ts: [blood.SourceToken], doc: Document, move layou
     push_source(mut out, 0, src[0..doc.start])?
     let note = 0u64
     let i = 0u64
-    while i < ts.len {
-        let op = layout.ops[i]
+    for op in layout.ops {
         let lo = ts[i].span.lo.to_u64()
         let hi = ts[i].span.hi.to_u64()
         while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) == i {
@@ -50,8 +49,8 @@ priv fn emit_layout(src: str, ts: [blood.SourceToken], doc: Document, move layou
             .End => break
             .Doc => push_doc(mut out, op.indent.to_u64(), src[lo..hi])?
             .Text => push_source(mut out, op.indent.to_u64(), src[lo..hi])?
-            .Verbatim => {
-                i = op.until.to_u64()
+            .Verbatim { resume } => {
+                i = resume.to_u64()
                 push_source(mut out, 0, src[item_indent(src, lo)..ts[i - 1].span.hi.to_u64()])?
                 while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) < i { note += 1 }
                 continue

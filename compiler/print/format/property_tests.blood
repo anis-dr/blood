@@ -213,23 +213,15 @@ test "format oracle catches a lost comment and an unmeasured line suffix" {
     }
 }
 
-test "format measured suffix width matches the emitted line at the margin" {
-    for trailing in ["", ","] {
-        for size in [63u64, 64u64, 65u64] {
-            let name = std.text.repeat("x", size)
-            let src = "fn f(){g($name,\"界\"$trailing) //\n}"
-            let (tree, ts) = parse_source(src, .File)?
-            let doc = document(src, token_index(ts), ts, tree)
-            let layout = resolve_layout(src, ts, doc)?
-            let open = 6u64
-            assert doc.nodes[open].kind is .Call
-            let close = doc.nodes[open].mate.to_u64()
-            let predicted = 6 + flat_through(ts, doc, layout.ops, close + 1) - doc.sizes[open].flat
-            let inline = "    g($name, \"界\") //"
-            assert predicted == std.text.str_width(inline)
-            let out = emit_layout(src, ts, doc, move layout, FORMAT_MAX_BYTES, "\n")?
-            assert out.text.contains(inline) == (predicted <= 80)
-            for line in out.text.lines() { assert std.text.str_width(line) <= 80 }
+test "format includes the trailing comment before a value and after a call opener" {
+    // Both inline lines cost 16 cells plus the name. The value decision
+    // precedes its first token. The call decision follows the opening '('.
+    for size in [63u64, 64u64, 65u64] {
+        let name = std.text.repeat("x", size)
+        let binding = if size <= 64 { "    let x = $name //a" } else { "    let x =\n        $name //a" }
+        let call = if size <= 64 { "    g($name, \"界\") //" } else { "    g(\n        $name,\n        \"界\",\n    ) //" }
+        for trailing in ["", ","] {
+            assert_format("fn f(){let x=$name //a\ng($name,\"界\"$trailing) //\n}", "fn f() {\n$binding\n$call\n}")?
         }
     }
 }

@@ -52,11 +52,3 @@ priv fn fmt_ignored(mut rules: FormatIgnores, path: str) -> Result<bool, str> ne
     }
     .Ok(rules.excluded.contains_str(path))
 }
-
-priv fn fmt_buffer_ignored(path: Option<str>) -> Result<bool, str> needs { std.os.Libc } {
-    let .Some(file) = path else { return .Ok(false) }
-    let flavor = std.path.host_flavor()
-    let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? return .Err("cannot determine working directory") }
-    let rules = FormatIgnores {}
-    fmt_ignored(mut rules, std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, file)))
-}

@@ -122,17 +122,17 @@ test "fmt uses stored macOS names for manifests, directory aliases and hard link
         parent.link_at_bytes(b"a.blood", parent, b"hard.blood", 0)?
         std.sys.Fs.symlink("a.blood", "$dir/link.blood")?
         assert fmt_paths(["$dir/link.blood"], .Write).1 == 2
-        let alias = fmt_buffer_path(.Some("$dir/Package.blood"))
+        let alias = fmt_resolve_buffer(.File { path: "$dir/Package.blood" })
         let unsaved = "Package{name:\"unsaved\"}"
-        assert fmt_text(fmt_buffer_path(.Some("$dir/new/package.blood")), unsaved, .Write).1 == 0
-        assert fmt_text(fmt_buffer_path(.Some("$dir/package.blood")), "", .Write).1 == 2
+        assert fmt_stdin(fmt_resolve_buffer(.File { path: "$dir/new/package.blood" }), unsaved, .Write, false).1 == 0
+        assert fmt_stdin(fmt_resolve_buffer(.File { path: "$dir/package.blood" }), "", .Write, false).1 == 2
         if (try std.sys.Fs.lstat("$dir/A.blood")).is_err() {
-            assert fmt_text(alias, unsaved, .Write).1 == 2
+            assert fmt_stdin(alias, unsaved, .Write, false).1 == 2
             std.sys.write_text("$dir/A.blood", "fn g(){2}")?
             let (report, code) = fmt_paths(["$dir/A.blood", "$dir/a.blood"], .Check)
             assert code == 1 && report.split("would format").len() == 3
         } else {
-            assert fmt_text(alias, unsaved, .Write) == ("Package { name: \"unsaved\" }\n", 0u8)
+            assert fmt_stdin(alias, unsaved, .Write, false) == ("Package { name: \"unsaved\" }\n", 0u8)
             let (report, code) = fmt_paths(["$root/samples/A.blood", "$dir/HARD.blood", "$dir/PACKAGE.blood", "$root/SAMPLES"], .Check)
             assert code == 1 && report.split("would format").len() == 4
             for file in ["a.blood", "hard.blood", "package.blood"] { assert report.contains("/Samples/$file\n") }
@@ -189,19 +189,52 @@ test "fmt ignores literal ancestor paths for directories, explicit files and uns
             for mode in [FmtMode.Check, FmtMode.Write] {
                 assert fmt_paths([file.clone(), root.clone()], mode) == ("", 0u8)
             }
-            assert fmt_buffer_ignored(.Some(file.clone())) is .Ok(true)
+            let buffer = fmt_resolve_buffer(.File { path: file.clone() })
+            assert fmt_stdin(buffer, "fn broken(", .Write, false) == ("fn broken(", 0u8)
+            assert fmt_stdin(buffer, "fn broken(", .Diff, false) == ("", 0u8)
             assert std.sys.Fs.read_text(file)? == "fn broken("
         }
-        assert fmt_buffer_ignored(.Some("$root/src/cache/new.blood")) is .Ok(true)
-        assert fmt_buffer_ignored(.Some("$root/src/cached.blood")) is .Ok(false)
+        assert fmt_resolve_buffer(.File { path: "$root/src/cache/new.blood" }) is .Ignore
+        assert fmt_resolve_buffer(.File { path: "$root/src/cached.blood" }) is .Format
         let keep = "$root/src/cached.blood"
         std.sys.write_text(keep, "fn keep(){1}")?
         assert fmt_paths([root.clone()], .Check).1 == 1
         for rule in ["../bad", "/bad", "a//b", "a/./b", "*.blood", "!file"] {
             std.sys.write_text("$root/.bloodfmtignore", rule)?
             assert fmt_paths([keep.clone()], .Write).1 == 2
-            assert fmt_buffer_ignored(.Some(keep.clone())) is .Err
+            assert fmt_resolve_buffer(.File { path: keep.clone() }) is .Refuse
             assert std.sys.Fs.read_text(keep)? == "fn keep(){1}"
         }
+    }
+}
+
+test "fmt and LSP recheck exclusions for unsaved file overlays only" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt-overlay")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let file = "$root/package.blood"
+        let src = "Package{name:\"edited\"}"
+        let want = "Package { name: \"edited\" }\n"
+        std.sys.write_text(file, "malformed on disk")?
+        let doc = lt_doc(blood.lsp.path_to_uri(file)?, 1, src.clone())
+        let virtual_doc = lt_doc("virtual:/package.blood", 1, src.clone())
+        let unnamed = lt_doc("untitled:Untitled-1", 1, src.clone())
+        let selection = blood.lsp.Range { start: blood.lsp.Position { line: 0, character: 1 }, end: blood.lsp.Position { line: 0, character: 2 } }
+        for rule in ["package.blood", "", "*.blood", "other.blood"] {
+            std.sys.write_text("$root/.bloodfmtignore", rule)?
+            let request = fmt_resolve_buffer(.File { path: file.clone() })
+            let (out, code) = fmt_stdin(request, src, .Write, false)
+            if rule == "*.blood" { assert code == 2 }
+            else { assert code == 0 && out == (if rule == "package.blood" { src.clone() } else { want.clone() }) }
+            for range in [Option<blood.lsp.Range>.None, Option.Some(selection)] {
+                let edits = lsp_format_edits(doc, .Utf16, range)
+                if rule == "*.blood" || rule == "package.blood" { assert edits.is_empty() }
+                else { assert edits.len() == 1 && edits[0].new_text == want }
+                assert lsp_format_edits(virtual_doc, .Utf16, range)[0].new_text == want
+                assert lsp_format_edits(unnamed, .Utf16, range)[0].new_text == want
+            }
+        }
+        assert std.sys.Fs.read_text(file)? == "malformed on disk"
     }
 }

@@ -11,17 +11,12 @@ priv fn exec_fmt(request: FmtRequest) -> (str, u8) needs { std.sys.Fs, std.sys.E
     match request {
         .Config => (blood.print.format_config(), 0)
         .Stdin { mode, path, fragment } => {
-            if path is .Some(file) && !blood.drive_core.format_path_supported(file) { return ("fmt: unsupported backslash in path\n", 2) }
+            let buffer = if path is .Some(file) { blood.drive_core.FormatBuffer.File { path: file.clone() } }
+                else { blood.drive_core.FormatBuffer.Untitled }
+            if !buffer.supported() { return ("fmt: unsupported backslash in path\n", 2) }
             let raw = std.sys.Stdio.read_all_bytes(blood.print.FORMAT_MAX_BYTES) ?? return ("fmt: cannot read stdin (16 MiB limit)\n", 2)
             let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return ("fmt: stdin is not UTF-8\n", 2)
-            let buffer = fmt_buffer_path(path)
-            match fmt_buffer_ignored(buffer) {
-                .Ok(true) => return (if mode is .Write { src.clone() } else { "" }, 0)
-                .Ok(false) => ()
-                .Err(why) => return ("fmt: $why\n", 2)
-            }
-            let name = blood.drive_core.format_name(buffer, src)
-            fmt_named_text("-", name, src, mode, fragment)
+            fmt_stdin(fmt_resolve_buffer(buffer), src, mode, fragment)
         }
         .Files { paths, mode } => fmt_paths(paths, mode)
     }
@@ -163,14 +158,36 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     ("formatted $path\n", 0)
 }
 
-/// A named overlay may refer to a file that has not been saved yet. Use
-/// the stored spelling when available, never its contents.
-priv fn fmt_buffer_path(path: Option<str>) -> Option<str> needs { std.sys.Fs } {
-    if std.os.target() is .MacOs && path is .Some(file) {
-        let stat = std.sys.Fs.lstat(file) ?? return path.clone()
-        if stat.kind is .File && fmt_stored_path(file, stat) is .Some(stored) { return .Some(stored) }
+priv enum BufferSelection {
+    Format { path: Option<str> }
+    Ignore
+    Refuse { why: str }
+}
+
+/// Read metadata and ignore files only. The caller owns the overlay bytes.
+priv fn fmt_resolve_buffer(buffer: blood.drive_core.FormatBuffer) -> BufferSelection needs { std.sys.Fs, std.os.Libc } {
+    let .File { path } = buffer else { return .Format { path: buffer.path() } }
+    let stored = path.clone()
+    if std.os.target() is .MacOs && (try std.sys.Fs.lstat(stored)) is .Ok(stat)
+        && stat.kind is .File && fmt_stored_path(stored, stat) is .Some(name) {
+        stored = name.clone()
     }
-    path.clone()
+    let flavor = std.path.host_flavor()
+    let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? return .Refuse { why: "cannot determine working directory" } }
+    let rules = FormatIgnores {}
+    match fmt_ignored(mut rules, std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, stored))) {
+        .Ok(true) => .Ignore
+        .Ok(false) => .Format { path: .Some(stored) }
+        .Err(why) => .Refuse { why: why.clone() }
+    }
+}
+
+priv fn fmt_stdin(resolved: BufferSelection, src: str, mode: FmtMode, fragment: bool) -> (str, u8) {
+    match resolved {
+        .Ignore => (if mode is .Write { src.clone() } else { "" }, 0)
+        .Format { path } => fmt_named_text("-", blood.drive_core.format_name(path, src), src, mode, fragment)
+        .Refuse { why } => ("fmt: $why\n", 2)
+    }
 }
 
 priv fn fmt_text(input: Option<str>, src: str, mode: FmtMode) -> (str, u8) {

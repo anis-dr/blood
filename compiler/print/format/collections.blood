@@ -4,18 +4,18 @@ namespace blood.print
 priv enum GroupLayout { Empty, Inline, Wrapper, Packed, Expanded }
 
 /// Measure the flat alternative before changing punctuation or breaks.
-priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, open: u64, column: u64, level: u64) -> GroupLayout {
-    let reason = plan[open].reason
+priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor) -> GroupLayout {
+    let open = cur.at
+    let reason = cur.plan[open].reason
     let close = doc.nodes[open].mate.to_u64()
     if close == open + 1 { return .Empty }
     let trailing = doc.nodes[close - 1].trailing
     let wrapper = doc.nodes[open].wrapper && reason is .Fit | .Child
-    let through = if reason is .Fit || wrapper { flat_through(ts, doc, plan, close + 1) } else { 0u64 }
-    if reason is .Fit && fits(column, through - doc.sizes[open].flat) {
-        if trailing { plan[close - 1].comma = .Omit }
+    if can_inline(ts, doc, cur) {
+        if trailing { cur.plan[close - 1].comma = .Omit }
         return .Inline
     }
-    if doc.nodes[open].kind is .List && reason is .Fit && pack_rows(ts, doc, mut plan, open, close, indent_width(level + 1)) {
+    if doc.nodes[open].kind is .List && reason is .Fit && pack_rows(ts, doc, mut cur) {
         return .Packed
     }
     // A sole delimited argument can share both lines with its caller.
@@ -26,40 +26,36 @@ priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Place
         let inner = doc.nodes[last].mate.to_u64()
         if inner > open && inner + 1 < last && doc.nodes[inner].kind is .Call | .Record | .List | .Tuple | .SingleTuple | .Index | .Closure {
             let at = open + 1
-            while at < inner && !doc.nodes[at].comment && plan[at].reason is .Fit {
+            while at < inner && !doc.nodes[at].comment && cur.plan[at].reason is .Fit {
                 at = group_end(doc.nodes, at) + 1
             }
-            let suffix = through - doc.sizes[last].flat
-            let closing = indent_width(level) + doc.sizes[last].width.to_u64() + suffix
-            if at == inner && !doc.nodes[inner].comment && fits(0, closing)
-                && fits(column, doc.sizes[first_line(ts, doc, inner)].flat - doc.sizes[open].flat) {
-                if trailing { plan[close - 1].comma = .Omit }
-                plan[last].suffix = suffix.to_u32()
+            if at == inner && !doc.nodes[inner].comment && fit_wrapper(ts, doc, mut cur, inner) {
+                if trailing { cur.plan[close - 1].comma = .Omit }
                 return .Wrapper
             }
         }
     }
-    if !(doc.nodes[open].kind is .Closure | .Pipes) { plan[open + 1].before = .Line }
-    if !(doc.nodes[open].kind is .Pipes) { plan[close].before = .Line }
-    if doc.nodes[open].kind is .Pipes && trailing { plan[close - 1].comma = .Omit }
+    if !(doc.nodes[open].kind is .Closure | .Pipes) { cur.plan[open + 1].line = true }
+    if !(doc.nodes[open].kind is .Pipes) { cur.plan[close].line = true }
+    if doc.nodes[open].kind is .Pipes && trailing { cur.plan[close - 1].comma = .Omit }
     let i = open + 1
     let separators = false
     let implicit = false
     while i < close {
-        if doc.nodes[i].after_attr { plan[i].before = .Line }
+        if doc.nodes[i].after_attr { cur.plan[i].line = true }
         if ts[i].separator { implicit = true }
         let at = group_end(doc.nodes, i)
         let t = ts[at]
         if t.kind is blood.Tok.Punct { p: .Comma } && !(doc.nodes[open].kind is .Closure | .Block) && (at + 1 < close || !(doc.nodes[open].kind is .Pipes)) {
-            plan[at + 1].before = .Line
+            cur.plan[at + 1].line = true
             if at + 1 < close { separators = true }
         }
-        if doc.nodes[open].kind is .Closure && t.kind is blood.Tok.Punct { p: .FatArrow } { plan[at + 1].before = .Line }
-        if doc.nodes[open].kind is .Block | .Choice | .Closure && t.kind is blood.Tok.Punct { p: .Semi } { plan[at + 1].before = .Line }
-        if doc.nodes[open].kind is .Comprehension && (t.kind is blood.Tok.Keyword { k: .For | .If }) { plan[at].before = .Line }
+        if doc.nodes[open].kind is .Closure && t.kind is blood.Tok.Punct { p: .FatArrow } { cur.plan[at + 1].line = true }
+        if doc.nodes[open].kind is .Block | .Choice | .Closure && t.kind is blood.Tok.Punct { p: .Semi } { cur.plan[at + 1].line = true }
+        if doc.nodes[open].kind is .Comprehension && (t.kind is blood.Tok.Keyword { k: .For | .If }) { cur.plan[at].line = true }
         if doc.nodes[open].kind is .Record | .Arms && doc.nodes[at].field_end && !(ts[at + 1].kind is blood.Tok.Punct { p: .Comma }) {
-            plan[at].comma = .Append
-            plan[at + 1].before = .Line
+            cur.plan[at].comma = .Append
+            cur.plan[at + 1].line = true
         }
         i = at + 1
     }
@@ -67,37 +63,34 @@ priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Place
     // newline-separated lists, notably apply(a followed by -1).
     if comma_list(doc.nodes[open].kind) {
         let want = separators || (!implicit && !(doc.nodes[open].kind is .Call))
-        if trailing && !want { plan[close - 1].comma = .Omit }
-        if want && !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { plan[close - 1].comma = .Append }
+        if trailing && !want { cur.plan[close - 1].comma = .Omit }
+        if want && !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { cur.plan[close - 1].comma = .Append }
     }
     .Expanded
 }
 
 /// A row is a run of complete atoms. Validate the entire list before
 /// choosing any breaks so a later complex element cannot leave a partial row.
-priv fn pack_rows(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, open: u64, close: u64, indent: u64) -> bool {
+priv fn pack_rows(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor) -> bool {
+    let open = cur.at
+    let close = group_end(doc.nodes, open)
     let i = open + 1
     while i < close {
         let start = i
         if ts[i].kind is blood.Tok.Punct { p: .Minus } && i + 1 < close && ts[i + 1].kind is .Number { i += 1 }
         if !(ts[i].kind is .Number | .Word | .Quoted | .Char | .Bytes | .CStr) { return false }
-        if doc.sizes[i].width.to_u64() + (i - start) > STYLE.row_item_columns { return false }
+        if row_item_width(doc, start, i) > STYLE.row_item_columns { return false }
         if i + 1 < close && !(ts[i + 1].kind is blood.Tok.Punct { p: .Comma }) { return false }
         i += 2
     }
-    let column = indent
+    let used = 0u64
     i = open + 1
     while i < close {
         let last = if ts[i].kind is blood.Tok.Punct { p: .Minus } { i + 1 } else { i }
-        let width = doc.sizes[last].width.to_u64() + (last - i) + 1
-        if i == open + 1 || !fits(column, 1 + width) {
-            plan[i].before = .Line
-            column = indent
-        } else { column += 1 }
-        column += width
+        if start_row(doc, cur, mut used, i, last) { cur.plan[i].line = true }
         i = last + 2
     }
-    if !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { plan[close - 1].comma = .Append }
-    plan[close].before = .Line
+    if !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { cur.plan[close - 1].comma = .Append }
+    cur.plan[close].line = true
     true
 }

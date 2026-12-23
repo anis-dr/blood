@@ -32,152 +32,70 @@ priv struct Layout {
     priv work: LayoutWork = LayoutWork {}
 }
 
+@derive(Copy)
+priv struct Pending {
+    priv until: u32
+    priv suffix: u32 = 0
+    priv line: bool = false
+    priv comma: Comma
+    priv reason: BreakReason
+}
+
 priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layout fails { blood.Rejected } {
-    let plan = Vec.with_capacity<Placement>(ts.len)
-    for i in 0..ts.len {
-        let node = doc.nodes[i]
-        let before = if node.gap is .Hard { Whitespace.Line } else { Whitespace.Tight }
-        plan.push(Placement { until: node.until, reason: doc.sizes[i].reason, comma: node.punctuation, before })
-    }
-    let out = Layout { ops: [], comment_indents: Vec.with_capacity<u32>(doc.comments.len()) }
+    let cur = layout_cursor(doc)
+    let out = Layout { ops: Vec.with_capacity<Placement>(ts.len), comment_indents: Vec.with_capacity<u32>(doc.comments.len()) }
     let note = 0u64
-    let column = 0u64
-    let depth = 0u64
     let skip = 0u64
     let resume = 0u64
-    let line_start = 0u64
     let active: Vec<Frame> = []
-    let hanging: Vec<(u64, u64)> = []
     for i in 0..ts.len {
         if i < resume { continue }
         out.work.visits += 1
         let t = ts[i]
-        let closing = doc.nodes[i].closes
+        let node = doc.nodes[i]
+        begin_token(mut cur, doc, i)
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
-            let done = leave_group(mut active, mut depth, i, false) ?? fail blood.parse_gap(t.span.lo, "overlapping expression groups")
-            if done.kind is .Control { start } && done.end.to_u64() == i && line_start > start.to_u64()
-                && t.kind is blood.Tok.Punct { p: .LBrace } && doc.nodes[i].gap is .Soft {
-                plan[i].before = .Line
+            let done = leave_group(mut active, mut cur.depth, i, false) ?? fail blood.parse_gap(t.span.lo, "overlapping expression groups")
+            if done.kind is .Control { start } && cur.line_start > start.to_u64()
+                && t.kind is blood.Tok.Punct { p: .LBrace } && node.gap is .Soft {
+                cur.plan[i].line = true
             }
         }
-        let after_dot = i > 0 && doc.nodes[i - 1].receiver && doc.nodes[i].breaks_chain
-        if !active.is_empty() && (doc.nodes[i].wrap > 0 || doc.nodes[i].receiver || after_dot) {
-            let owner = active[active.len() - 1]
-            // A broken first operand puts the operator on its closing line.
-            // Refit a single suffix there without partially joining a chain.
-            if owner.expanded && !owner.continued && doc.nodes[line_start].closes && i > line_start
-                && !doc.nodes[i].breaks_chain && fits(column, flat_through(ts, doc, plan, owner.end.to_u64()) - doc.sizes[i - 1].flat) {
-                let j = i + 1
-                while j < owner.end.to_u64() && !doc.nodes[j].method && doc.nodes[j].wrap == 0 && !doc.nodes[j].comment {
-                    j = group_end(doc.nodes, j) + 1
-                }
-                if j == owner.end.to_u64() { owner.expanded = false }
-            }
-            // A forced break on either side of a dot belongs to the
-            // entire chain, even if the preceding segment fit inline.
-            if owner.kind is .Receiver && (doc.nodes[i].receiver || after_dot) {
-                plan[i].until = owner.end
-                if doc.nodes[i].method { active[active.len() - 1].continued = true }
-                if doc.nodes[i].method && owner.expanded && !doc.nodes[i + 1].breaks_chain { plan[i].before = .Line }
-            }
-            if owner.kind is .Infix { level } && level == doc.nodes[i].wrap {
-                plan[i].until = owner.end
-                active[active.len() - 1].continued = true
-                plan[i + 1].until = owner.end
-                if owner.expanded {
-                    if leading_operator(ts, doc.nodes, i) { plan[i].before = .Line } else { plan[i + 1].before = .Line }
-                }
-            }
-        }
-        while !hanging.is_empty() {
-            let (until, level) = hanging[hanging.len() - 1]
-            if until > i && (!closing || level < depth) { break }
-            hanging.truncate(hanging.len() - 1)
-        }
-        let lo = t.span.lo.to_u64()
-        let hi = t.span.hi.to_u64()
-        if plan[i].comma is .Omit {
+        layout_operator(ts, doc, mut cur, mut active)
+        end_continuations(mut cur, node.closes)
+        if cur.plan[i].comma is .Omit {
+            out.ops.push(Placement { comma: .Omit })
             continue
         }
-        let end = plan[i].until.to_u64()
-        let hang = end > i && (hanging.is_empty() || end < hanging[hanging.len() - 1].0)
-        let indent = depth + hanging.len() + (if hang { 1 } else { 0 })
-        if doc.nodes[i].guard && doc.nodes[i].gap is .Soft {
-            let width = flat_through(ts, doc, plan, end) - doc.sizes[i - 1].flat
-            if !fits(column, width) { plan[i].before = .Line }
-        }
-        if doc.nodes[i].value && end > i && !doc.nodes[i].comment && !(plan[i].before is .Line | .Blank) && doc.nodes[i].gap is .Soft {
-            let width = flat_through(ts, doc, plan, end) - doc.sizes[i - 1].flat
-            let assignment = ts[i - 1].kind is blood.Tok.Punct { p: .Assign }
-            let next = indent_width(indent)
-            let rest = width - (if doc.nodes[i].space { 1u64 } else { 0u64 })
-            let overflow = !fits(column, width)
-            let can_hang = overflow && fits(next, rest)
-            if overflow {
-                if assignment && can_hang && flat_value(ts, doc, plan, i, end) {
-                    plan[i].before = .Line
-                } else {
-                    // If the value needs internal breaks, keep its head beside the binding when possible.
-                    let head = i
-                    while head < end && doc.nodes[head].mate.to_u64() <= head && doc.nodes[head].wrap == 0 && !doc.nodes[head].method && !doc.sizes[head].multiline { head += 1 }
-                    if head == end || !fits(column, doc.sizes[head].flat - doc.sizes[i - 1].flat) { plan[i].before = .Line }
-                }
-            }
-        }
+        layout_value(ts, doc, mut cur)
         while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) == i {
-            let comment = doc.comments[note]
-            let own_line = !(comment.before is .Space)
-            out.comment_indents.push(if own_line { indent.to_u32() } else { 0 })
+            out.comment_indents.push(if doc.comments[note].before is .Space { 0 } else { continuation_indent(cur).to_u32() })
             note += 1
         }
-        let node = doc.nodes[i]
-        plan[i].before = if t.kind is .End || i == 0 && node.original is .Tight { node.original }
-            else { choose_gap(node.gap, plan[i].before is .Line | .Blank, node.space, node.original) }
-        if t.kind is .End { plan[i].content = .End; break }
+        let before = if t.kind is .End || i == 0 && node.original is .Tight { node.original }
+            else { choose_gap(node.gap, cur.plan[i].line, node.space, node.original) }
+        if t.kind is .End {
+            out.ops.push(Placement { before, content: .End })
+            break
+        }
         if skip < doc.skips.len() && i == doc.skips[skip].0 {
             resume = doc.skips[skip].1
             skip += 1
-            plan[i].content = .Verbatim
-            plan[i].until = resume.to_u32()
+            out.ops.push(Placement { before, content: .Verbatim { resume: resume.to_u32() } })
             while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) < resume {
                 out.comment_indents.push(0)
                 note += 1
             }
             continue
         }
-        if closing {
-            let _ = leave_group(mut active, mut depth, i, true) ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
+        if node.closes {
+            let _ = leave_group(mut active, mut cur.depth, i, true) ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
         }
-        let columns = doc.sizes[i].width.to_u64()
-        if plan[i].before is .Line | .Blank {
-            line_start = i
-            if hang { hanging.push((end, depth)) }
-            column = indent_width(depth + hanging.len()) + columns
-            plan[i].indent = (depth + hanging.len()).to_u32()
-        } else {
-            column += columns
-            if plan[i].before is .Space { column += 1 }
+        out.ops.push(place_token(mut cur, src, t, doc, before))
+        if node.breaks_chain {
+            refit_chains(ts, doc, cur, mut active, mut out.work)
         }
-        if t.kind is .Doc {
-            plan[i].content = .Doc
-        }
-        if doc.sizes[i].multiline {
-            line_start = i
-            let last = hi
-            while last > lo && src.byte(last - 1) != '\n' && src.byte(last - 1) != '\r' { last -= 1 }
-            column = std.text.str_width(src[last..hi])
-        }
-        if doc.nodes[i].breaks_chain {
-            // The continuation's indentation is known only after the gap.
-            let n = active.len()
-            while n > 0 && active[n - 1].kind is .Infix | .Receiver {
-                n -= 1
-                let last = active[n].end.to_u64()
-                out.work.evaluations += 1
-                active[n].expanded = chain_overflows(ts, doc, plan, i, last, column)
-            }
-        }
-        let id = doc.nodes[i].group
+        let id = node.group
         while id > 0 {
             out.work.evaluations += 1
             let group = doc.groups[id.to_u64() - 1]
@@ -185,24 +103,21 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layo
             let last = group.end.to_u64()
             match group.kind {
                 .Delimited | .Control => ()
-                .Header => layout_header(ts, doc, mut plan, i, last, column)
-                .Conditional => layout_choice(ts, doc, mut plan, i, last, column)
-                .Infix | .Receiver => {
-                    frame.expanded = chain_overflows(ts, doc, plan, i, last, column)
-                }
+                .Header => layout_header(ts, doc, mut cur, last)
+                .Conditional => layout_choice(ts, doc, mut cur, last)
+                .Infix | .Receiver => frame.expanded = !chain_fits(ts, doc, cur, last)
             }
-            if !enter_group(mut active, mut depth, frame) { fail blood.parse_gap(t.span.lo, "crossing expression groups") }
+            if !enter_group(mut active, mut cur.depth, frame) { fail blood.parse_gap(t.span.lo, "crossing expression groups") }
             id = group.inner
         }
-        if doc.nodes[i].mate.to_u64() > i {
+        if node.mate.to_u64() > i {
             out.work.evaluations += 1
-            let choice = layout_group(ts, doc, mut plan, i, column, depth + hanging.len())
-            let frame = Frame { kind: .Delimited, end: doc.nodes[i].mate, expanded: !(choice is .Wrapper) }
-            if !enter_group(mut active, mut depth, frame) { fail blood.parse_gap(t.span.lo, "crossing delimiter groups") }
+            let choice = layout_group(ts, doc, mut cur)
+            let frame = Frame { kind: .Delimited, end: node.mate, expanded: !(choice is .Wrapper) }
+            if !enter_group(mut active, mut cur.depth, frame) { fail blood.parse_gap(t.span.lo, "crossing delimiter groups") }
         }
-        if plan[i].comma is .Append { column += 1 }
+        finish_token(mut cur)
     }
-    if !active.is_empty() || depth != 0 || note != doc.comments.len() { fail blood.parse_gap(0, "unfinished layout") }
-    out.ops = move plan
+    if !active.is_empty() || cur.depth != 0 || note != doc.comments.len() { fail blood.parse_gap(0, "unfinished layout") }
     out
 }

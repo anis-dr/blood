@@ -622,6 +622,12 @@ jobs:
           printf 'broken.blood\n' > "$sample/.bloodfmtignore"
           printf 'fn broken(' > "$sample/broken.blood"
           "$compiler" fmt --check "$sample" "$sample/broken.blood"
+          printf '*.blood\n' > "$sample/.bloodfmtignore"
+          printf '\377' > "$sample/bad-utf8"
+          if "$compiler" fmt --stdin-filepath "$sample/okay.blood" - < "$sample/bad-utf8" 2> "$sample/err"; then exit 1; else test "$?" = 2; fi
+          grep -Fx 'fmt: stdin is not UTF-8' "$sample/err"
+          if "$compiler" fmt --stdin-filepath 'invalid\path.blood' - < "$sample/bad-utf8" 2> "$sample/err"; then exit 1; else test "$?" = 2; fi
+          grep -Fx 'fmt: unsupported backslash in path' "$sample/err"
       - name: New binary runs std/core_tests.blood
         env:
           BLOOD_DB: ${{ runner.temp }}/pr-store

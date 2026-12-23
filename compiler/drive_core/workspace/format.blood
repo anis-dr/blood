@@ -10,6 +10,29 @@ pub fn format_path_supported(path: str) -> bool {
     std.path.host_flavor() is .Windows || !path.contains("\\")
 }
 
+/// Only a real file may consult the filesystem. A virtual URI still names
+/// a grammar, while an untitled buffer must infer one from its text.
+pub enum FormatBuffer {
+    Untitled
+    File { path: str }
+    Virtual { uri: str }
+}
+
+/// Validate the spelling before reading any buffer or consulting ignore files.
+pub fn FormatBuffer.supported(buffer: FormatBuffer) -> bool {
+    match buffer {
+        .Untitled => true
+        .File { path } | .Virtual { uri: path } => format_path_supported(path)
+    }
+}
+
+pub fn FormatBuffer.path(buffer: FormatBuffer) -> Option<str> {
+    match buffer {
+        .Untitled => .None
+        .File { path } | .Virtual { uri: path } => .Some(path.clone())
+    }
+}
+
 /// Only unnamed buffers infer the grammar. A file named "-" is ordinary source.
 pub fn format_name(path: Option<str>, src: str) -> str {
     match path {

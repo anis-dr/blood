@@ -121,13 +121,13 @@ priv fn first_line(ts: [blood.SourceToken], doc: Document, open: u64) -> u64 {
 
 /// Include the suffix that must stay on this line when its parent
 /// breaks, such as a trailing operator, arm arrow or generated comma.
-priv fn flat_through(ts: [blood.SourceToken], doc: Document, plan: [Placement], end: u64) -> u64 {
+priv fn flat_through(ts: [blood.SourceToken], doc: Document, plan: [Pending], end: u64) -> u64 {
     let tail = plan[end - 1]
     if tail.suffix > 0 { return doc.sizes[end - 1].flat + tail.suffix.to_u64() }
     let i = end
     while i < ts.len {
         if plan[i - 1].comma is .Append { return doc.sizes[i - 1].flat + 1 }
-        if plan[i].before is .Line | .Blank || plan[i].comma is .Omit || doc.nodes[i].comment || doc.nodes[i].gap is .Hard { break }
+        if plan[i].line || plan[i].comma is .Omit || doc.nodes[i].comment || doc.nodes[i].gap is .Hard { break }
         let next = ts[i].kind
         if next is blood.Tok.Punct { p: .Comma } {
             if !doc.nodes[i].trailing { return doc.sizes[i].flat }
@@ -176,16 +176,157 @@ priv fn flat_through(ts: [blood.SourceToken], doc: Document, plan: [Placement], 
     doc.sizes[i - 1].flat
 }
 
-
 /// Only try a hanging assignment when the whole value can stay on that line.
-priv fn flat_value(ts: [blood.SourceToken], doc: Document, plan: [Placement], start: u64, end: u64) -> bool {
+priv fn flat_value(ts: [blood.SourceToken], doc: Document, plan: [Pending], start: u64, end: u64) -> bool {
     // A let-else fallback belongs to the binding, outside the value span.
     // Splitting just before the value would strand the fallback at its indent.
     if end < ts.len && ts[end].kind is blood.Tok.Keyword { k: .Else } { return false }
     let i = start
     while i < end {
-        if !(plan[i].reason is .Fit) || doc.sizes[i].multiline || plan[i].before is .Line | .Blank || doc.nodes[i].gap is .Hard { return false }
+        if !(plan[i].reason is .Fit) || doc.sizes[i].multiline || plan[i].line || doc.nodes[i].gap is .Hard { return false }
         i = group_end(doc.nodes, i) + 1
     }
     true
+}
+
+/// The prefix covers only what has already been placed. Before a token it
+/// ends at the previous token, after placement it includes the current one.
+/// The live column can differ from that prefix after breaks or literals.
+priv struct LayoutCursor {
+    priv plan: Vec<Pending>
+    priv at: u64 = 0
+    priv prefix: u64 = 0
+    priv column: u64 = 0
+    priv line_start: u64 = 0
+    priv depth: u64 = 0
+    priv hanging: Vec<(u64, u64)> = []
+}
+
+priv fn layout_cursor(doc: Document) -> LayoutCursor {
+    let plan = Vec.with_capacity<Pending>(doc.nodes.len())
+    for i in 0..doc.nodes.len() {
+        let node = doc.nodes[i]
+        plan.push(Pending { until: node.until, reason: doc.sizes[i].reason, comma: node.punctuation })
+    }
+    LayoutCursor { plan: move plan }
+}
+
+priv fn begin_token(mut cur: LayoutCursor, doc: Document, i: u64) {
+    cur.at = i
+    cur.prefix = if i == 0 { 0 } else { doc.sizes[i - 1].flat }
+}
+
+priv fn end_continuations(mut cur: LayoutCursor, closing: bool) {
+    while !cur.hanging.is_empty() {
+        let (until, level) = cur.hanging[cur.hanging.len() - 1]
+        if until > cur.at && (!closing || level < cur.depth) { break }
+        cur.hanging.truncate(cur.hanging.len() - 1)
+    }
+}
+
+priv fn starts_continuation(cur: LayoutCursor) -> bool {
+    let end = cur.plan[cur.at].until.to_u64()
+    end > cur.at && (cur.hanging.is_empty() || end < cur.hanging[cur.hanging.len() - 1].0)
+}
+
+priv fn continuation_indent(cur: LayoutCursor) -> u64 {
+    cur.depth + cur.hanging.len() + (if starts_continuation(cur) { 1 } else { 0 })
+}
+
+priv fn place_token(mut cur: LayoutCursor, src: str, t: blood.SourceToken, doc: Document, before: Whitespace) -> Placement {
+    let i = cur.at
+    let indent = 0u32
+    if before is .Line | .Blank {
+        cur.line_start = i
+        if starts_continuation(cur) { cur.hanging.push((cur.plan[i].until.to_u64(), cur.depth)) }
+        indent = (cur.depth + cur.hanging.len()).to_u32()
+        cur.column = indent_width(indent.to_u64())
+    } else if before is .Space { cur.column += 1 }
+    if doc.sizes[i].multiline {
+        cur.line_start = i
+        let hi = t.span.hi.to_u64()
+        let last = hi
+        while last > t.span.lo.to_u64() && src.byte(last - 1) != '\n' && src.byte(last - 1) != '\r' { last -= 1 }
+        cur.column = std.text.str_width(src[last..hi])
+    } else { cur.column += doc.sizes[i].width.to_u64() }
+    cur.prefix = doc.sizes[i].flat
+    Placement { before, indent, comma: cur.plan[i].comma, content: if t.kind is .Doc { .Doc } else { .Text } }
+}
+
+/// Group decisions already include punctuation in their flat alternative.
+/// Charge the actual comma only after those groups have opened.
+priv fn finish_token(mut cur: LayoutCursor) {
+    if cur.plan[cur.at].comma is .Append { cur.column += 1 }
+}
+
+/// Width alone does not authorize flattening a group with required breaks.
+priv fn line_fits(ts: [blood.SourceToken], doc: Document, cur: LayoutCursor, end: u64) -> bool {
+    fits(cur.column, flat_through(ts, doc, cur.plan, end) - cur.prefix)
+}
+
+priv fn can_inline(ts: [blood.SourceToken], doc: Document, cur: LayoutCursor) -> bool {
+    cur.plan[cur.at].reason is .Fit && line_fits(ts, doc, cur, group_end(doc.nodes, cur.at) + 1)
+}
+
+/// The caller and its sole argument must share both the first line and
+/// the closing line. Carry the outer suffix inward only on success.
+priv fn fit_wrapper(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor, inner: u64) -> bool {
+    let first = first_line(ts, doc, inner)
+    if !fits(cur.column, doc.sizes[first].flat - cur.prefix) { return false }
+    let last = group_end(doc.nodes, inner)
+    let end = group_end(doc.nodes, cur.at) + 1
+    let suffix = flat_through(ts, doc, cur.plan, end) - doc.sizes[last].flat
+    if !fits(indent_width(cur.depth + cur.hanging.len()), doc.sizes[last].width.to_u64() + suffix) { return false }
+    cur.plan[last].suffix = suffix.to_u32()
+    true
+}
+
+/// Include a body opener only when measuring the complete header.
+priv fn signature_fits(ts: [blood.SourceToken], doc: Document, cur: LayoutCursor, end: u64) -> bool {
+    if ts[end].kind is blood.Tok.Punct { p: .LBrace } { return line_fits(ts, doc, cur, end) }
+    fits(cur.column, doc.sizes[end - 1].flat - cur.prefix)
+}
+
+/// A broken value can keep its head beside the binding. Prefer moving
+/// an entire flat assignment to its continuation when it fits there.
+priv fn value_needs_line(ts: [blood.SourceToken], doc: Document, cur: LayoutCursor, end: u64) -> bool {
+    let i = cur.at
+    let width = flat_through(ts, doc, cur.plan, end) - cur.prefix
+    if fits(cur.column, width) { return false }
+    let rest = width - (if doc.nodes[i].space { 1u64 } else { 0u64 })
+    if ts[i - 1].kind is blood.Tok.Punct { p: .Assign } && fits(indent_width(continuation_indent(cur)), rest)
+        && flat_value(ts, doc, cur.plan, i, end) { return true }
+    let head = i
+    while head < end && doc.nodes[head].mate.to_u64() <= head && doc.nodes[head].wrap == 0 && !doc.nodes[head].method && !doc.sizes[head].multiline { head += 1 }
+    head == end || !fits(cur.column, doc.sizes[head].flat - cur.prefix)
+}
+
+/// Fit only the segment before a mandatory break. Skip nested delimiters
+/// and stop looking as soon as the line is already too long.
+priv fn chain_fits(ts: [blood.SourceToken], doc: Document, cur: LayoutCursor, end: u64) -> bool {
+    if line_fits(ts, doc, cur, end) { return true }
+    let i = group_end(doc.nodes, cur.at) + 1
+    while i < end {
+        if !fits(cur.column, doc.sizes[i - 1].flat - cur.prefix) { return false }
+        if doc.nodes[i].breaks_chain { return true }
+        i = group_end(doc.nodes, i) + 1
+    }
+    false
+}
+
+/// The optional sign is one cell. Row width includes a comma per item
+/// and a space only between items on the same line.
+priv fn row_item_width(doc: Document, start: u64, last: u64) -> u64 {
+    doc.sizes[last].width.to_u64() + (last - start)
+}
+
+priv fn start_row(doc: Document, cur: LayoutCursor, mut used: u64, start: u64, last: u64) -> bool {
+    let item = row_item_width(doc, start, last) + 1
+    let indent = indent_width(cur.depth + cur.hanging.len() + 1)
+    if used == 0 || !fits(indent + used, 1 + item) {
+        used = item
+        return true
+    }
+    used += 1 + item
+    false
 }

@@ -2,10 +2,10 @@ namespace blood.print
 
 /// Include the return type in the parameter decision. Effects and contracts
 /// hang together if the whole signature cannot fit at its declaration column.
-priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, start: u64, end: u64, column: u64) {
+priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor, end: u64) {
+    let start = cur.at
     let body = ts[end].kind is blood.Tok.Punct { p: .LBrace }
-    let through = if body { flat_through(ts, doc, plan, end) } else { doc.sizes[end - 1].flat }
-    let overflow = !fits(column, through - doc.sizes[start].flat)
+    let overflow = !signature_fits(ts, doc, cur, end)
     let params = end
     let clauses: Vec<u64> = []
     let i = start
@@ -14,10 +14,10 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Plac
         if doc.nodes[i].kind is .Signature {
             params = i
         }
-        if !(plan[i].reason is .Fit) { separate = true }
+        if !(cur.plan[i].reason is .Fit) { separate = true }
         if ts[i].kind is blood.Tok.Keyword { k: .For } && overflow {
-            plan[i].before = .Line
-            plan[i].until = end.to_u32()
+            cur.plan[i].line = true
+            cur.plan[i].until = end.to_u32()
         }
         if doc.nodes[i].clause {
             clauses.push(i)
@@ -29,31 +29,43 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Plac
     // layer service list, give each effect row its own continuation.
     if clauses.len() > 1 && params < end && group_end(doc.nodes, params) + 1 < clauses[0] { separate = true }
     let stop = if clauses.is_empty() { end } else { clauses[0] }
-    let signature = if stop == end { through } else { doc.sizes[stop - 1].flat }
-    if params < stop && group_end(doc.nodes, params) > params + 1 && !fits(column, signature - doc.sizes[start].flat) {
-        plan[params].reason = .Required
+    let wrap_params = if stop == end { overflow } else { !signature_fits(ts, doc, cur, stop) }
+    if wrap_params && params < stop && group_end(doc.nodes, params) > params + 1 {
+        cur.plan[params].reason = .Required
     }
     if !clauses.is_empty() && (separate || overflow) {
-        for at in clauses { plan[at].before = .Line; plan[at].until = end.to_u32() }
-        if body { plan[end].before = .Line }
+        for at in clauses { cur.plan[at].line = true; cur.plan[at].until = end.to_u32() }
+        if body { cur.plan[end].line = true }
     }
 }
 
-priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut plan: Vec<Placement>, start: u64, end: u64, column: u64) {
+priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor, end: u64) {
+    let start = cur.at
     if start > 0 && ts[start - 1].kind is blood.Tok.Keyword { k: .Else } { return }
-    let reason = plan[start].reason
-    let width = flat_through(ts, doc, plan, end) - doc.sizes[start].flat
+    let reason = cur.plan[start].reason
     let at = start + 1
     while at < end {
-        if !(plan[at].reason is .Fit) { reason = plan[at].reason; break }
+        if !(cur.plan[at].reason is .Fit) { reason = cur.plan[at].reason; break }
         if doc.nodes[at].gap is .Hard { reason = .Required; break }
         at = group_end(doc.nodes, at) + 1
     }
-    let expand = !(reason is .Fit) || !fits(column, width)
+    let expand = !(reason is .Fit) || !line_fits(ts, doc, cur, end)
     if !expand { return }
     let i = start + 1
     while i < end {
-        if doc.nodes[i].kind is .Choice && plan[i].reason is .Fit { plan[i].reason = .Required }
+        if doc.nodes[i].kind is .Choice && cur.plan[i].reason is .Fit { cur.plan[i].reason = .Required }
         i = group_end(doc.nodes, i) + 1
+    }
+}
+
+priv fn layout_value(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor) {
+    let i = cur.at
+    let node = doc.nodes[i]
+    if !(node.gap is .Soft) || cur.plan[i].line { return }
+    let end = cur.plan[i].until.to_u64()
+    if node.guard && !line_fits(ts, doc, cur, end) {
+        cur.plan[i].line = true
+    } else if node.value && end > i && !node.comment && value_needs_line(ts, doc, cur, end) {
+        cur.plan[i].line = true
     }
 }

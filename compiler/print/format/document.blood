@@ -21,21 +21,16 @@ priv enum Whitespace { Tight, Space, Line, Blank }
 priv enum Comma { Keep, Omit, Append }
 
 @derive(Copy)
-priv enum Content { Text, Doc, Verbatim, End }
+priv enum Content { Text, Doc, Verbatim { resume: u32 }, End }
 
 /// Resolve the flat or broken alternative once. Renderers consume only
 /// these operations, the attached comments and the referenced source spans.
 @derive(Copy)
 priv struct Placement {
     priv indent: u32 = 0
-    // Exclusive token end of a hanging indent. A verbatim operation
-    // cannot hang, so it stores the end of the skipped declaration here.
-    priv until: u32 = 0
-    priv suffix: u32 = 0
     priv before: Whitespace = .Tight
     priv comma: Comma = .Keep
     priv content: Content = .Text
-    priv reason: BreakReason = .Fit
 }
 
 @derive(Copy)
