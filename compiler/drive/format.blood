@@ -1,25 +1,28 @@
 namespace blood.drive
 
 priv fn exec_fmt(request: FmtRequest) -> (str, u8) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    // The driver decodes argv lossily. Validate the original bytes before
+    // using either an operand or a stdin path hint to select a file.
+    if !(request is .Config) {
+        for arg in std.os.args_bytes() {
+            if !std.bytes.is_valid_utf8(arg.view_of()) { return ("fmt: expected a UTF-8 path\n", 2) }
+        }
+    }
     match request {
         .Config => (blood.print.format_config(), 0)
-        .Stdin { mode } => {
+        .Stdin { mode, path } => {
             let raw = std.sys.Stdio.read_all_bytes(blood.print.FORMAT_MAX_BYTES) ?? return ("fmt: cannot read stdin (16 MiB limit)\n", 2)
             let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return ("fmt: stdin is not UTF-8\n", 2)
-            fmt_text(.None, src, mode)
+            let name = blood.drive_core.format_name(fmt_buffer_path(path), src)
+            fmt_named_text("-", name, src, mode)
         }
         .Files { paths, mode } => fmt_paths(paths, mode)
     }
 }
 
 /// A batch reports every refusal. A refusal outranks pending edits.
-priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
     let patch = mode is .Diff
-    // The driver parses lossy argv. Never select a different file whose
-    // name happens to contain the Unicode replacement character.
-    for arg in std.os.args_bytes() {
-        if !std.bytes.is_valid_utf8(arg.view_of()) { return ("fmt: expected a UTF-8 path\n", 2) }
-    }
     let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? return ("fmt: cannot determine working directory\n", 2) }
     let pending: Vec<str> = []
     let seen = Set.new<str>()
@@ -149,10 +152,23 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     ("formatted $path\n", 0)
 }
 
+/// A named overlay may refer to a file that has not been saved yet. Use
+/// the stored spelling when available, never its contents.
+priv fn fmt_buffer_path(path: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    if std.os.target() is .MacOs && path is .Some(file) {
+        let stat = std.sys.Fs.lstat(file) ?? return path.clone()
+        if stat.kind is .File && fmt_stored_path(file, stat) is .Some(stored) { return .Some(stored) }
+    }
+    path.clone()
+}
+
 priv fn fmt_text(input: Option<str>, src: str, mode: FmtMode) -> (str, u8) {
-    let path = input ?? "-"
+    fmt_named_text(input ?? "-", blood.drive_core.format_name(input, src), src, mode)
+}
+
+priv fn fmt_named_text(path: str, name: str, src: str, mode: FmtMode) -> (str, u8) {
     let output = if mode is .Explain { blood.print.FormatOutput.Explain } else { blood.print.FormatOutput.Source }
-    let out = try { blood.drive_core.format_input(input, src, output)? } catch {
+    let out = try { blood.drive_core.format_input(name, src, output)? } catch {
         blood.Rejected { diags } => {
             if diags.len() > 0 {
                 let d = diags[0]

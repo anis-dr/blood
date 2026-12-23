@@ -38,6 +38,7 @@ pub enum LspAction {
     DidClose { uri: str },
     Hover { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
     Definition { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
+    Formatting { id: RpcId, doc: OpenDoc, encoding: PositionEncoding, selection: Option<Range>, token: u64 },
     DocumentSymbols { id: RpcId, doc: OpenDoc, token: u64 },
     WorkspaceSymbols { id: RpcId, query: str, docs: Vec<OpenDoc>, token: u64 },
 }
@@ -56,6 +57,7 @@ pub enum LspReply {
     Diagnostics { batch: Vec<PublishDiagnosticsParams>, active_uris: Option<Set<str>> = .None },
     Hover { id: RpcId, result: Option<Hover>, token: u64 },
     Definition { id: RpcId, result: Option<Location>, token: u64 },
+    Formatting { id: RpcId, result: Vec<TextEdit>, token: u64 },
     DocumentSymbols { id: RpcId, result: Vec<DocumentSymbol>, token: u64 },
     WorkspaceSymbols { id: RpcId, result: Vec<SymbolInformation>, token: u64 },
 }
@@ -91,6 +93,10 @@ priv fn null_reply(move action: LspAction) -> LspReply {
         LspAction.DidClose { .. } => LspReply.None,
         LspAction.Hover { id, token, .. } => LspReply.Hover { id, result: Option.None, token },
         LspAction.Definition { id, token, .. } => LspReply.Definition { id, result: Option.None, token },
+        LspAction.Formatting { id, doc, encoding, selection, token } => {
+            let result = formatting_edits(doc, encoding, selection, formatting_path(doc.uri))
+            LspReply.Formatting { id, result, token }
+        }
         LspAction.DocumentSymbols { id, token, .. } => LspReply.DocumentSymbols { id, result: [], token },
         LspAction.WorkspaceSymbols { id, token, .. } => LspReply.WorkspaceSymbols { id, result: [], token },
     }
@@ -109,6 +115,7 @@ pub enum ServerPhase {
 priv enum PendingRequestKind {
     Hover,
     Definition,
+    Formatting,
     DocumentSymbols,
     WorkspaceSymbols,
 }
@@ -348,22 +355,40 @@ priv fn collect_open_docs(s: Server) -> Vec<OpenDoc> {
     docs
 }
 
+/// Untitled documents have no file name. Keep the URI for virtual files.
+pub fn formatting_path(uri: str) -> Option<str> {
+    if uri.starts_with("untitled:") { return .None }
+    .Some(uri_to_path(uri) ?? uri.clone())
+}
+
+/// LSP columns past the last scalar mean end of line. Reject positions
+/// inside a scalar and lines that do not exist in this overlay.
+priv fn formatting_offset(doc: OpenDoc, pos: Position, enc: PositionEncoding) -> Option<u64> {
+    let line = pos.line.to_u64()
+    if line >= doc.index.line_count() { return .None }
+    let offset = doc.index.position_to_offset(doc.text, pos, enc)
+    if offset != doc.index.line_end(doc.text, line) && doc.index.offset_to_position(doc.text, offset, enc) != pos { return .None }
+    .Some(offset)
+}
+
 /// Format the current overlay only. The edit ends in the original document,
 /// including a possible final line break. The client owns applying the edit.
-priv fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<Range>) -> Vec<TextEdit> {
-    let path = uri_to_path(doc.uri) ?? doc.uri.clone()
+pub fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<Range>, path: Option<str>) -> Vec<TextEdit> {
+    if doc.text.len() > blood.print.FORMAT_MAX_BYTES { return [] }
+    let name = blood.drive_core.format_name(path, doc.text)
     if selection is .Some(range) {
-        let lo = doc.index.position_to_offset(doc.text, range.start, enc)
-        let hi = doc.index.position_to_offset(doc.text, range.end, enc)
-        if hi < lo || doc.index.offset_to_position(doc.text, lo, enc) != range.start || doc.index.offset_to_position(doc.text, hi, enc) != range.end { return [] }
-        if (lo > 0 || hi < doc.text.len()) && !blood.drive_core.is_manifest_name(std.path.file_name(path) ?? "") {
+        if range.start.line == range.end.line && range.start.character > range.end.character { return [] }
+        let lo = formatting_offset(doc, range.start, enc) ?? return []
+        let hi = formatting_offset(doc, range.end, enc) ?? return []
+        if hi < lo { return [] }
+        if (lo > 0 || hi < doc.text.len()) && !blood.drive_core.is_manifest_name(name) {
             let (span, new_text) = (blood.print.format_items(doc.text, lo, hi) ?? return []) ?? return []
             let start = doc.index.offset_to_position(doc.text, span.lo.to_u64(), enc)
             let end = doc.index.offset_to_position(doc.text, span.hi.to_u64(), enc)
             return [TextEdit { range: Range { start, end }, new_text }]
         }
     }
-    let text = blood.drive_core.format_file(path, doc.text) ?? return []
+    let text = blood.drive_core.format_input(name, doc.text, .Source) ?? return []
     if text == doc.text { return [] }
     let end = doc.index.offset_to_position(doc.text, doc.text.len(), enc)
     [TextEdit { range: Range { start: Position { line: 0, character: 0 }, end }, new_text: text }]
@@ -430,11 +455,10 @@ fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) 
         let params = std.json.decode<DocumentFormattingParams>(params_json) ?? return single_err_reply(id, ERR_INVALID_PARAMS, "invalid formatting params")
         let partial = method == "textDocument/rangeFormatting"
         if partial && params.range is .None { return single_err_reply(id, ERR_INVALID_PARAMS, "missing formatting range") }
-        let edits = match s.docs.get_cloned(params.text_document.uri) {
-            .Some(doc) => formatting_edits(doc, s.encoding, if partial { params.range } else { .None })
-            .None => []
-        }
-        return send_event(encode_rpc_response(rpc_ok(id, std.json.encode<Vec<TextEdit>>(edits))))
+        let .Some(doc) = s.docs.get_cloned(params.text_document.uri) else { return send_event(encode_rpc_response(rpc_ok(id, "[]"))) }
+        let token = record_in_flight(mut s, id, .Formatting)
+        let selection: Option<Range> = if partial { params.range } else { .None }
+        return action_event(.Formatting { id, doc, encoding: s.encoding, selection, token })
     }
     if method == "textDocument/foldingRange" {
         let params: FoldingRangeParams = try {
@@ -972,6 +996,10 @@ priv fn server_apply(mut s: Server, move reply: LspReply) -> Vec<str> {
                 .Some(loc) => [encode_rpc_response(rpc_ok(id, std.json.encode<Location>(loc)))],
                 .None => [encode_rpc_response(rpc_ok_null(id))],
             }
+        },
+        LspReply.Formatting { id, result, token } => {
+            if !take_matching_in_flight(mut s, id, .Formatting, token) { return [] }
+            [encode_rpc_response(rpc_ok(id, std.json.encode<Vec<TextEdit>>(result)))]
         },
         LspReply.DocumentSymbols { id, result, token } => {
             if !take_matching_in_flight(mut s, id, PendingRequestKind.DocumentSymbols, token) {

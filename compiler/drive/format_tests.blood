@@ -117,11 +117,17 @@ test "fmt uses stored macOS names for manifests, directory aliases and hard link
         parent.link_at_bytes(b"a.blood", parent, b"hard.blood", 0)?
         std.sys.Fs.symlink("a.blood", "$dir/link.blood")?
         assert fmt_paths(["$dir/link.blood"], .Write).1 == 2
+        let alias = fmt_buffer_path(.Some("$dir/Package.blood"))
+        let unsaved = "Package{name:\"unsaved\"}"
+        assert fmt_text(fmt_buffer_path(.Some("$dir/new/package.blood")), unsaved, .Write).1 == 0
+        assert fmt_text(fmt_buffer_path(.Some("$dir/package.blood")), "", .Write).1 == 2
         if (try std.sys.Fs.lstat("$dir/A.blood")).is_err() {
+            assert fmt_text(alias, unsaved, .Write).1 == 2
             std.sys.write_text("$dir/A.blood", "fn g(){2}")?
             let (report, code) = fmt_paths(["$dir/A.blood", "$dir/a.blood"], .Check)
             assert code == 1 && report.split("would format").len() == 3
         } else {
+            assert fmt_text(alias, unsaved, .Write) == ("Package { name: \"unsaved\" }\n", 0u8)
             let (report, code) = fmt_paths(["$root/samples/A.blood", "$dir/HARD.blood", "$dir/PACKAGE.blood", "$root/SAMPLES"], .Check)
             assert code == 1 && report.split("would format").len() == 4
             for file in ["a.blood", "hard.blood", "package.blood"] { assert report.contains("/Samples/$file\n") }

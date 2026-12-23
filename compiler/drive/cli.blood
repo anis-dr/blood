@@ -170,7 +170,7 @@ priv fn exec_self_opening(mut disk: blood.drive_core.Disk, inv: CliInvocation, i
 /// Whether `code` is a non-error exit status for a non-refused `cmd` (exit 0 for every verb,
 /// plus exit 1 for pending updates or pending formatting changes).
 priv fn cli_exit_is_non_error(cmd: Command, code: u8) -> bool {
-    code == 0u8 || (code == 1u8 && cmd is Command.Update { check: true, .. } | Command.Fmt { request: .Stdin { mode: .Check | .Diff } | .Files { mode: .Check | .Diff, .. } })
+    code == 0u8 || (code == 1u8 && cmd is Command.Update { check: true, .. } | Command.Fmt { request: .Stdin { mode: .Check | .Diff, .. } | .Files { mode: .Check | .Diff, .. } })
 }
 
 priv fn record_rendered_fallback_fault(mut tel: blood.diag.CallTelemetry, verb: str, out: blood.diag.Rendered, non_error: bool) {

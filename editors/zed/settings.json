@@ -2,7 +2,7 @@
   "languages": {
     "Blood": {
       "formatter": {
-        "external": { "command": "blood", "arguments": ["fmt", "-"] }
+        "external": { "command": "blood", "arguments": ["fmt", "--stdin-filepath", "{buffer_path}", "-"] }
       }
     }
   }

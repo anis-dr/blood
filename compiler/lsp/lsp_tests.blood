@@ -141,6 +141,7 @@ fn RecordingHost.handle(mut host: RecordingHost, move action: LspAction) -> LspR
                 token,
             }
         },
+        LspAction.Formatting { id, token, .. } => LspReply.Formatting { id, result: [], token },
         LspAction.WorkspaceSymbols { id, token, .. } => LspReply.WorkspaceSymbols { id, result: [], token },
     }
 }
@@ -150,6 +151,7 @@ priv fn lsp_test_action_token(ev: LspEvent) -> u64 {
         LspEvent.Action { action } => match action {
             LspAction.Hover { token, .. } => token,
             LspAction.Definition { token, .. } => token,
+            LspAction.Formatting { token, .. } => token,
             LspAction.DocumentSymbols { token, .. } => token,
             LspAction.WorkspaceSymbols { token, .. } => token,
             _ => 0u64,

@@ -458,6 +458,11 @@ priv fn lsp_backend_handle(
             lsp_handle_initialize(mut be, root_uri, root_path, encoding)
             .None
         }
+        .Formatting { id, doc, encoding, selection, token } => {
+            let path = fmt_buffer_path(blood.lsp.formatting_path(doc.uri))
+            let result = blood.lsp.formatting_edits(doc, encoding, selection, path)
+            .Formatting { id, result, token }
+        }
         .DidOpen { doc } => {
             be.open_docs.insert(doc.uri.clone(), doc)
             lsp_refresh(mut be)

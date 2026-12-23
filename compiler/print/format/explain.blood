@@ -50,6 +50,7 @@ priv fn explain_group(mut trace: LayoutTrace, src: str, ts: [blood.SourceToken],
         .Comprehension => "comprehension"
         .Row if open > 0 && ts[open - 1].kind is blood.Tok.Context { k: .Needs | .Fails } => "effect row"
         .Row => "braced row"
+        .Index => "index"
         .Plain => "delimited group"
     }
     let at = ts[open].span.lo.to_u64()

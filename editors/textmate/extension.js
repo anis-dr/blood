@@ -5,7 +5,10 @@ function provideDocumentFormattingEdits(document, options, token) {
   const source = document.getText();
   const version = document.version;
   return new Promise((resolve, reject) => {
-    const child = execFile("blood", ["fmt", "-"], { maxBuffer: 16 * 1024 * 1024 },
+    const args = document.uri.scheme === "file"
+      ? ["fmt", "--stdin-filepath", document.uri.fsPath, "-"]
+      : ["fmt", "-"];
+    const child = execFile("blood", args, { maxBuffer: 16 * 1024 * 1024 },
       (error, text, diagnostic) => {
         cancellation.dispose();
         if (token.isCancellationRequested || document.version !== version) return resolve([]);

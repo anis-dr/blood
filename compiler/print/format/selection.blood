@@ -34,16 +34,17 @@ pub fn format_items(src: str, lo: u64, hi: u64) -> Option<(blood.TextSpan, str)>
     let first_token = declaration_start(ts, token_at(index, tree.items[first].span.lo))
     let start = item_indent(src, ts[first_token].span.lo.to_u64())
     let end = tree.items[last].span.hi.to_u64()
-    let leading = if first > 0 {
-        missing_breaks(src, tree.items[first - 1].span.hi.to_u64(), start, separate_items(tree.items[first - 1], tree.items[first]))
-    } else if first_token > 0 {
-        missing_breaks(src, ts[first_token - 1].span.hi.to_u64(), start, true)
+    let leading = if first_token > 0 {
+        let prev = ts[first_token - 1].span.hi
+        let separate = first == 0 || prev > tree.items[first - 1].span.hi || separate_items(tree.items[first - 1], tree.items[first])
+        missing_breaks(src, prev.to_u64(), start, separate)
     } else { 0u64 }
     let next = end
     while next < src.len() && (src.byte(next) == ' ' || src.byte(next) == '\t') { next += 1 }
     let trailing = if next == src.len() { 1u64 } else if last + 1 < tree.items.len() {
         let after = declaration_start(ts, token_at(index, tree.items[last + 1].span.lo))
-        missing_breaks(src, end, ts[after].span.lo.to_u64(), separate_items(tree.items[last], tree.items[last + 1]))
+        let following = token_at(index, tree.items[last].span.hi)
+        missing_breaks(src, end, ts[following].span.lo.to_u64(), following < after || separate_items(tree.items[last], tree.items[last + 1]))
     } else { 0u64 }
     if trailing > 0 { end = next }
     let suffix = src.len() - end

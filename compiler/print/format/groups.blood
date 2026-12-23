@@ -4,7 +4,7 @@ namespace blood.print
 /// a record, a tuple from parentheses or a comparison from type arguments.
 @derive(Copy)
 priv enum LayoutKind {
-    Plain, Block, Choice, Closure, Call, Record, Comprehension, Signature, Row, Concurrent, Arms, List, Tuple, SingleTuple, Angles, Pipes
+    Plain, Index, Block, Choice, Closure, Call, Record, Comprehension, Signature, Row, Concurrent, Arms, List, Tuple, SingleTuple, Angles, Pipes
 }
 
 /// Groups are nested half-open token intervals. A child chooses its own
@@ -12,7 +12,7 @@ priv enum LayoutKind {
 /// The parser emits children first, so adjacent equal-precedence operations
 /// extend one group. A change in precedence starts a new parent instead.
 @derive(Copy, Eq)
-priv enum GroupKind { Delimited, Header, Conditional, Receiver, Infix { level: u8 } }
+priv enum GroupKind { Delimited, Header, Control { start: u32 }, Conditional, Receiver, Infix { level: u8 } }
 
 @derive(Copy)
 priv struct LayoutGroup {
@@ -67,6 +67,8 @@ priv struct LayoutToken {
     priv field_end: bool = false
     priv receiver: bool = false
     priv method: bool = false
+    priv guard: bool = false
+    priv overlong: bool = false
 }
 
 @inline
@@ -173,6 +175,10 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 }
             }
             .Index | .ByteSlice | .Propagate => {
+                if e.kind is .Index | .ByteSlice {
+                    let open = ending_group(ts, plan, end, .RBracket)
+                    if open < end { plan[open].kind = .Index }
+                }
                 // A postfix suffix stays on the chain's last line.
                 let id = plan[start].group
                 if id > 0 && groups[id.to_u64() - 1].kind is .Receiver {
@@ -245,6 +251,14 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let open = ending_group(ts, plan, end, .RBrace)
                 plan[open].kind = .Arms
                 for i in 0..arms.len() {
+                    if arms[i].guard is .Some(id) {
+                        let guard = tree.exprs[id.index()].span
+                        let at = token_at(index, guard.lo)
+                        if at > 0 && ts[at - 1].kind is blood.Tok.Keyword { k: .If } {
+                            plan[at - 1].guard = true
+                            plan[at - 1].until = token_at(index, guard.hi).to_u32()
+                        }
+                    }
                     let body = tree.exprs[arms[i].body.index()]
                     let after = token_at(index, body.span.hi)
                     if body.kind is .Block {
@@ -279,6 +293,16 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
             }
             .ImplicitVariant => { plan[start].prefix = true }
             _ => ()
+        }
+        // The header ends before the body. Its actual last line is known
+        // only after nested calls, chains and operators have been laid out.
+        let brace = match e.kind {
+            .If { then_branch: body, .. } | .While { body, .. } | .For { body, .. } => token_at(index, tree.exprs[body.index()].span.lo)
+            .Match => ending_group(ts, plan, end, .RBrace)
+            _ => continue
+        }
+        if brace > start && brace < end && ts[brace].kind is blood.Tok.Punct { p: .LBrace } {
+            nest_group(mut groups, mut plan, start, brace, .Control { start: start.to_u32() })
         }
     }
 }
@@ -416,6 +440,7 @@ priv fn layout_header(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start
 priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutToken>) {
     let stack: Vec<u64> = []
     let flat = 0u64
+    let required_indent = 0u64
     for i in 0..ts.len {
         let t = ts[i]
         if plan[i].receiver && i + 1 < ts.len {
@@ -428,7 +453,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
         let hi = t.span.hi.to_u64()
         let width = hi - lo
         let hard = (t.newline && !plan[i].soft) || plan[i].line
-        if hard && i > 0 && (plan[i].wrap > 0 || plan[i - 1].wrap > 0) {
+        if hard && i > 0 && (plan[i].wrap > 0 || plan[i - 1].wrap > 0 || plan[i].method) {
             plan[i].breaks_chain = true
         }
         if plan[i].comment {
@@ -437,8 +462,15 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
             let stop = std.bytes.find_byte2(src, from, lo, '\n', '\r')
             let note = src[from..stop].trim_view()
             if !note.is_empty() {
-                flat += 1 + std.text.str_width(note)
-                plan[i - 1].flat = flat
+                let cells = 1 + std.text.str_width(note)
+                // A break cannot help if even the final token, its required
+                // indentation and the attached comment exceed the margin.
+                if required_indent + plan[i - 1].width.to_u64() + cells > STYLE.columns {
+                    plan[i].overlong = true
+                } else {
+                    flat += cells
+                    plan[i - 1].flat = flat
+                }
             }
         }
         // Identifiers, numbers and fixed terminals are ASCII. Only literals
@@ -472,6 +504,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
         }
         if plan[i].mate.to_u64() > i {
             stack.push(i)
+            if plan[i].kind is .Block | .Arms { required_indent += STYLE.indent.len() }
             let close = plan[i].mate.to_u64()
             if close > i + 1 && plan[i].reason is .Fit {
                 let trailing = plan[i].kind is .Concurrent && ts[close - 1].kind is blood.Tok.Punct { p: .Comma }
@@ -480,6 +513,7 @@ priv fn measure_groups(src: str, ts: [blood.SourceToken], mut plan: Vec<LayoutTo
         }
         if plan[i].closes {
             let open = stack.pop() ?? continue
+            if plan[open].kind is .Block | .Arms { required_indent -= STYLE.indent.len() }
             if plan[open].kind is .Call | .Record && plan[open].nested >= 2 && plan[open].reason is .Fit
                 && flat - plan[open].flat + 1 > STYLE.nested_columns {
                 plan[open].reason = .Dense
@@ -510,6 +544,7 @@ priv fn layout_space(ts: [blood.SourceToken], plan: [LayoutToken], i: u64) -> bo
     let a = ts[i - 1]
     let b = ts[i]
     let tight = a.span.hi == b.span.lo
+    if plan[i].kind is .Index { return false }
     if plan[i].pipe_close || plan[i - 1].kind is .Pipes || a.kind is blood.Tok.Punct { p: .Ellipsis } { return false }
     if b.kind is blood.Tok.Punct { p: .RParen | .RBracket | .Comma | .Colon | .Semi } || b.kind is .Pin { return false }
     if a.kind is blood.Tok.Punct { p: .LParen | .LBracket | .At | .Dollar | .Dot } { return false }
@@ -619,7 +654,7 @@ priv fn leading_operator(ts: [blood.SourceToken], plan: [LayoutToken], i: u64) -
 
 /// Fit only the part of the chain on this line. Skip nested delimiters
 /// and stop looking as soon as the line is already too long.
-priv fn infix_overflows(ts: [blood.SourceToken], plan: [LayoutToken], start: u64, end: u64, column: u64, explain: bool, src: str, mut trace: LayoutTrace) -> bool {
+priv fn chain_overflows(receiver: bool, ts: [blood.SourceToken], plan: [LayoutToken], start: u64, end: u64, column: u64, explain: bool, src: str, mut trace: LayoutTrace) -> bool {
     let base = plan[start].flat
     let width = flat_through(ts, plan, end) - base
     if !explain && column + width <= STYLE.columns { return false }
@@ -631,7 +666,7 @@ priv fn infix_overflows(ts: [blood.SourceToken], plan: [LayoutToken], start: u64
     }
     let expand = column + width > STYLE.columns
     if explain {
-        explain_width(mut trace, src, ts[start].span.lo.to_u64(), "expression segment", if expand { "wrap" } else { "fits" }, width, column)
+        explain_width(mut trace, src, ts[start].span.lo.to_u64(), if receiver { "receiver chain" } else { "expression segment" }, if expand { "wrap" } else { "fits" }, width, column)
     }
     expand
 }
@@ -659,11 +694,11 @@ priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: 
     if group.kind is .Call && group.reason is .Fit && inner > open && plan[inner].kind is .Call {
         let at = open + 1
         while at < inner && !(ts[at].kind is blood.Tok.Punct { p: .Comma }) { at = group_end(plan, at) + 1 }
-        if at == inner && column + plan[inner].flat - group.flat <= STYLE.columns {
+        if at == inner && inner + 1 < last && column + plan[inner].flat - group.flat <= STYLE.columns {
             if trailing { plan[close - 1].omit = true }
             // The inner call must also fit this closing parenthesis and
             // any suffix inherited from another compact wrapper.
-            plan[last].suffix = (1 + flat_through(ts, plan, close + 1) - plan[close].flat).to_u32()
+            plan[last].suffix = (flat_through(ts, plan, close + 1) - plan[last].flat).to_u32()
             plan[open].compact = true
             plan[close].compact = true
             return .Wrapper
@@ -708,20 +743,24 @@ priv fn layout_group(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: 
 priv fn pack_rows(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, open: u64, close: u64, indent: u64) -> bool {
     let i = open + 1
     while i < close {
-        if !(ts[i].kind is .Number | .Word | .Quoted | .Char | .Bytes | .CStr) || plan[i].width.to_u64() > STYLE.row_item_columns { return false }
+        let start = i
+        if ts[i].kind is blood.Tok.Punct { p: .Minus } && i + 1 < close && ts[i + 1].kind is .Number { i += 1 }
+        if !(ts[i].kind is .Number | .Word | .Quoted | .Char | .Bytes | .CStr) { return false }
+        if plan[i].width.to_u64() + (i - start) > STYLE.row_item_columns { return false }
         if i + 1 < close && !(ts[i + 1].kind is blood.Tok.Punct { p: .Comma }) { return false }
         i += 2
     }
     let column = indent
     i = open + 1
     while i < close {
-        let width = plan[i].width.to_u64() + 1
+        let last = if ts[i].kind is blood.Tok.Punct { p: .Minus } { i + 1 } else { i }
+        let width = plan[last].width.to_u64() + (last - i) + 1
         if i == open + 1 || column + 1 + width > STYLE.columns {
             plan[i].line = true
             column = indent
         } else { column += 1 }
         column += width
-        i += 2
+        i = last + 2
     }
     if !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { plan[close - 1].comma = true }
     plan[close].line = true

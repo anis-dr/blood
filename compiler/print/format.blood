@@ -104,6 +104,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
     let depth = 0u64
     let skip = 0u64
     let resume = 0u64
+    let line_start = 0u64
     let active: Vec<LayoutGroup> = []
     let hanging: Vec<(u64, u64)> = []
     for i in 0..ts.len {
@@ -111,7 +112,11 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         let t = ts[i]
         let closing = plan[i].closes
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
-            active.truncate(active.len() - 1)
+            let done = active.pop() ?? break
+            if done.kind is .Control { start } && line_start > start.to_u64() && plan[i].soft {
+                plan[i].line = true
+                if explain { decision(mut out.trace, src, t.span.lo.to_u64(), "body on new line (multiline header)") }
+            }
         }
         if !active.is_empty() && (plan[i].wrap > 0 || plan[i].method) {
             let owner = active[active.len() - 1]
@@ -142,6 +147,11 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         let end = plan[i].until.to_u64()
         let hang = end > i && (hanging.is_empty() || end < hanging[hanging.len() - 1].0)
         let indent = depth + hanging.len() + (if hang { 1 } else { 0 })
+        if plan[i].guard && plan[i].soft {
+            let width = flat_through(ts, plan, end) - plan[i - 1].flat
+            if out.column + width > STYLE.columns { plan[i].line = true }
+            if explain { explain_width(mut out.trace, src, lo, "match guard", if plan[i].line { "wrap" } else { "inline" }, width, out.column) }
+        }
         if plan[i].value && end > i && !plan[i].comment && !plan[i].line && plan[i].soft {
             let width = flat_through(ts, plan, end) - plan[i - 1].flat
             let assignment = ts[i - 1].kind is blood.Tok.Punct { p: .Assign }
@@ -166,6 +176,9 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
                     explain_width(mut out.trace, src, lo, "assignment", if out.column + width <= STYLE.columns { "inline" } else { "wrap value" }, width, out.column)
                 }
             }
+        }
+        if explain && plan[i].overlong {
+            decision(mut out.trace, src, prev, "allow overflow (attached comment cannot fit)")
         }
         let join = plan[i].soft && !plan[i].line
         let edge = if i == 0 { first == 0 || first == 3 && src.byte(0) == 239 } else { plan[i - 1].mate.to_u64() > i - 1 }
@@ -195,6 +208,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         }
         let columns = plan[i].width.to_u64()
         if line || plan[i].line {
+            line_start = i
             if !line { push_source(mut out, 0, eol)? }
             if hang { hanging.push((end, depth)) }
             out.column = (depth + hanging.len()) * STYLE.indent.len() + columns
@@ -207,6 +221,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             push_source(mut out, 0, src[lo..hi])?
         }
         if plan[i].multiline {
+            line_start = i
             let last = hi
             while last > lo && src.byte(last - 1) != '\n' && src.byte(last - 1) != '\r' { last -= 1 }
             out.column = std.text.str_width(src[last..hi])
@@ -214,10 +229,10 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         if plan[i].breaks_chain {
             // The continuation's indentation is known only after the gap.
             let n = active.len()
-            while n > 0 && active[n - 1].kind is .Infix {
+            while n > 0 && active[n - 1].kind is .Infix | .Receiver {
                 n -= 1
                 let last = active[n].end.to_u64()
-                active[n].expanded = infix_overflows(ts, plan, i, last, out.column, explain, src, mut out.trace)
+                active[n].expanded = chain_overflows(active[n].kind is .Receiver, ts, plan, i, last, out.column, explain, src, mut out.trace)
             }
         }
         let id = plan[i].group
@@ -225,14 +240,11 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             let group = groups[id.to_u64() - 1]
             let last = group.end.to_u64()
             match group.kind {
-                .Delimited => ()
+                .Delimited | .Control => ()
                 .Header => layout_header(ts, mut plan, i, last, out.column)
                 .Conditional => layout_choice(ts, mut plan, i, last, out.column, explain, src, mut out.trace)
-                .Infix => { group.expanded = infix_overflows(ts, plan, i, last, out.column, explain, src, mut out.trace) }
-                .Receiver => {
-                    let width = flat_through(ts, plan, last) - plan[i].flat
-                    group.expanded = out.column + width > STYLE.columns
-                    if explain { explain_width(mut out.trace, src, lo, "receiver chain", if group.expanded { "wrap" } else { "fits" }, width, out.column) }
+                .Infix | .Receiver => {
+                    group.expanded = chain_overflows(group.kind is .Receiver, ts, plan, i, last, out.column, explain, src, mut out.trace)
                 }
             }
             active.push(group)
