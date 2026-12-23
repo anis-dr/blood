@@ -1,0 +1,9 @@
+{
+  "languages": {
+    "Blood": {
+      "formatter": {
+        "external": { "command": "blood", "arguments": ["fmt", "-"] }
+      }
+    }
+  }
+}

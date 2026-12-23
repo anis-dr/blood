@@ -1,0 +1,9 @@
+namespace blood.print
+
+test "format keeps operators inside their owning expressions" {
+  let src = "fn f(){let x=a+b*c\napply(x\n-1)\n[x]}"
+  let out = format_source(src)?
+  assert out.contains("a + b * c")
+  assert out.contains("    x\n    -1\n  )\n  [x]")
+  assert format_source(out)? == out
+}

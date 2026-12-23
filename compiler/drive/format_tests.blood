@@ -1,22 +1,51 @@
 namespace blood.drive
 
 test "eval-dx: fmt checks without writing, commits once and refuses invalid source" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(tmp.path(), "test.blood")
         let src = "fn f(a:u64){call(a,2)}"
         std.sys.write_text(path, src)?
-        assert exec_fmt(path, .DryRun).1 == 1
+        assert exec_fmt([path.clone()], .DryRun, false).1 == 1
         assert std.sys.Fs.read_text(path)? == src
-        assert exec_fmt(path, .Commit).1 == 0
-        assert std.sys.Fs.read_text(path)? == "fn f(a: u64) {\n  call(a, 2)\n}"
-        assert exec_fmt(path, .DryRun).1 == 0
-        assert exec_fmt(path, .Commit) == ("", 0u8)
+        assert exec_fmt([path.clone()], .Commit, false).1 == 0
+        assert std.sys.Fs.read_text(path)? == "fn f(a: u64) {\n  call(a, 2)\n}\n"
+        assert exec_fmt([path.clone()], .DryRun, false).1 == 0
+        assert exec_fmt([path.clone()], .Commit, false) == ("", 0u8)
         let invalid = "fn f() {\nx"
         std.sys.write_text(path, invalid)?
-        assert exec_fmt(path, .DryRun).1 == 2
-        assert exec_fmt(path, .Commit).1 == 2
+        assert exec_fmt([path.clone()], .DryRun, false).1 == 2
+        assert exec_fmt([path.clone()], .Commit, false).1 == 2
         assert std.sys.Fs.read_text(path)? == invalid
+    }
+}
+
+test "fmt walks paths once including build sources and validates manifests without a store" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let file = "$root/build/a file.blood"
+        std.os.mkdir_all("$root/build")?
+        std.os.mkdir_all("$root/target")?
+        std.sys.write_text("$root/target/skip.blood", "bad")?
+        std.sys.write_text(file, "fn f(){1}")?
+        std.sys.write_text("$root/package.blood", "Package{name:\"demo\"}")?
+        std.sys.write_text("$root/workspace.blood", "Workspace{members:[\"demo\"]}")?
+        let (report, status) = exec_fmt([root.clone(), file.clone()], .DryRun, false)
+        assert status == 1 && report.split("would format").len() == 4
+        let (patch, code) = exec_fmt([file.clone()], .DryRun, true)
+        assert code == 1 && patch.contains("@@") && patch.contains("+  1")
+        assert std.sys.Fs.read_text(file)? == "fn f(){1}"
+        assert exec_fmt([root.clone()], .Commit, false).1 == 0
+        assert exec_fmt([root.clone()], .DryRun, false).1 == 0
+        assert std.sys.Fs.read_text("$root/target/skip.blood")? == "bad"
+        let invalid = "Package { unknown: 42 }"
+        std.sys.write_text("$root/package.blood", invalid)?
+        assert exec_fmt([root.clone()], .Commit, false).1 == 2
+        assert std.sys.Fs.read_text("$root/package.blood")? == invalid
+        assert fmt_text("-", invalid, .Commit, false).1 == 2
+        assert fmt_text("-", "Workspace{members:[]}", .Commit, false) == ("Workspace { members: [] }\n", 0u8)
     }
 }

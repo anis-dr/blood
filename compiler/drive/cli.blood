@@ -130,9 +130,9 @@ priv fn exec_self_opening(mut disk: blood.drive_core.Disk, inv: CliInvocation, i
             render_command_output("update", text, code, cli_exit_is_non_error(inv.cmd, code), inv.format)
         }
         Command.Daemon { req } => exec_daemon(mut disk, req, inv)
-        Command.Fmt { path, apply } => {
+        Command.Fmt { paths, apply, patch } => {
             if !disk.is_system() { return cli_usage_refusal("`blood fmt` requires a live filesystem", inv.format) }
-            let (text, code) = provide { std.sys.SystemFs, std.sys.SystemEnv } { exec_fmt(path, apply) }
+            let (text, code) = provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } { exec_fmt(paths, apply, patch) }
             render_command_output("fmt", text, code, cli_exit_is_non_error(inv.cmd, code), inv.format)
         }
         Command.Lsp => {
@@ -168,9 +168,9 @@ priv fn exec_self_opening(mut disk: blood.drive_core.Disk, inv: CliInvocation, i
 }
 
 /// Whether `code` is a non-error exit status for a non-refused `cmd` (exit 0 for every verb,
-/// plus exit 1 for `blood update --check`, which reports that an update is available).
+/// plus exit 1 for pending updates or pending formatting changes).
 priv fn cli_exit_is_non_error(cmd: Command, code: u8) -> bool {
-    code == 0u8 || (code == 1u8 && cmd is Command.Update { check: true, .. })
+    code == 0u8 || (code == 1u8 && cmd is Command.Update { check: true, .. } | Command.Fmt { apply: .DryRun, .. })
 }
 
 priv fn record_rendered_fallback_fault(mut tel: blood.diag.CallTelemetry, verb: str, out: blood.diag.Rendered, non_error: bool) {

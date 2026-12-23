@@ -7,14 +7,29 @@ priv const COLUMN_LIMIT: u64 = 80
 
 /// Format a complete file with two spaces per level and a soft 80-column target.
 pub fn format_source(src: str) -> str fails { blood.Rejected } {
-    format_bounded(src, FORMAT_MAX_BYTES)?
+    format_bounded(src, FORMAT_MAX_BYTES, false)?
+}
+
+/// Caller validates the manifest schema. Parse the data expression without
+/// executing it, retaining every physical token for the same round trip.
+pub fn format_data(src: str) -> str fails { blood.Rejected } {
+    format_bounded(src, FORMAT_MAX_BYTES, true)?
+}
+
+priv fn parse_source(src: str, data: bool) -> (blood.Surface, Vec<blood.SourceToken>) fails { blood.Rejected } {
+    if !data { return blood.parse_with_tokens(src)? }
+    let (tree, _) = blood.parse_data_expr(src)?
+    let ts = blood.parse_lex(src)?
+    let tokens = Vec.with_capacity<blood.SourceToken>(ts.len())
+    for t in ts { tokens.push(blood.SourceToken { kind: t.kind, span: t.span, newline: t.newline }) }
+    (tree, tokens)
 }
 
 priv struct SourceLayout {
     priv text: str
     priv limit: u64
     priv column: u64 = 0
-    priv commas: Vec<u32> = []
+    priv commas: Vec<CommaEdit> = []
 }
 
 priv fn push_source(mut out: SourceLayout, depth: u64, text: str) fails { blood.Rejected } {
@@ -25,17 +40,17 @@ priv fn push_source(mut out: SourceLayout, depth: u64, text: str) fails { blood.
     out.text.push(text)
 }
 
-priv fn format_bounded(src: str, limit: u64) -> str fails { blood.Rejected } {
+priv fn format_bounded(src: str, limit: u64, data: bool) -> str fails { blood.Rejected } {
     if src.len() > limit { fail blood.parse_gap(0, "source exceeds format byte limit") }
     let current = src.clone()
-    let (tree, ts) = blood.parse_with_tokens(current)?
+    let (tree, ts) = parse_source(current, data)?
     // An inserted separator can push an enclosing expression over the
     // margin. Only publish a fixed point, with a bounded amount of work.
-    for pass in 0..3 {
+    for pass in 0..5 {
         let index = token_index(ts)
         let out = render_source(current, ts, tree, index, limit)?
         if out.text == current { return out.text }
-        let (after, next) = blood.parse_with_tokens(out.text)?
+        let (after, next) = parse_source(out.text, data)?
         if !same_syntax(current, ts, index, tree, out.text, next, out.commas, after) {
             fail blood.parse_gap(0, "formatting would change syntax")
         }
@@ -57,7 +72,7 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
     let hanging: Vec<(u64, u64)> = []
     for i in 0..ts.len {
         let t = ts[i]
-        let closing = t.kind is blood.Tok.Punct { p: .RBrace | .RBracket | .RParen }
+        let closing = t.kind is blood.Tok.Punct { p: .RBrace | .RBracket | .RParen } || plan[i].kind is .AngleEnd
         while !hanging.is_empty() {
             let (until, level) = hanging[hanging.len() - 1]
             if until > i && (!closing || level < depth) { break }
@@ -65,18 +80,31 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         }
         let lo = t.span.lo.to_u64()
         let hi = t.span.hi.to_u64()
-        let join = i > 0 && t.newline && ((ts[i - 1].kind is blood.Tok.Punct { p: .RBrace } && t.kind is blood.Tok.Keyword { k: .Else })
-            || (plan[i - 1].binary && plan[i - 1].line && (ts[i - 1].kind is blood.Tok.Punct { p: .And | .Or })))
-            && !src[prev..lo].contains("//")
-        let line = !join && push_gap(mut out, src, prev, lo, depth + hanging.len(), i == 0)?
+        if plan[i].omit {
+            prev = hi
+            out.commas.push(CommaEdit { at: i.to_u32(), remove: true })
+            continue
+        }
+        let rhs = plan[i].rhs.to_u64()
+        if rhs > i && !t.newline && !plan[i].line && out.column + plan[rhs - 1].flat - plan[i - 1].flat > COLUMN_LIMIT {
+            // Prefer a break within a structured value if its head still fits.
+            let head = i
+            while head < rhs && plan[head].mate.to_u64() <= head && plan[head].wrap == 0 && !plan[head].method && !plan[head].multiline { head += 1 }
+            if head == rhs || out.column + plan[head].flat - plan[i - 1].flat > COLUMN_LIMIT { plan[i].line = true }
+        }
+        let join = plan[i].soft && !plan[i].line
+        let end = plan[i].until.to_u64()
+        let hang = end > i && (hanging.is_empty() || end < hanging[hanging.len() - 1].0)
+        let indent = depth + hanging.len() + (if hang { 1 } else { 0 })
+        let edge = if i == 0 { first == 0 || first == 3 && src.byte(0) == 239 } else { plan[i - 1].mate.to_u64() > i - 1 }
+        let line = !join && push_gap(mut out, src, prev, lo, indent, i == 0 && (first == 0 || first == 3 && src.byte(0) == 239), edge, closing, t.kind is .End, eol)?
         if t.kind is .End { break }
-        if closing && depth > 0 { depth -= 1 }
+        if closing && !plan[i].compact && depth > 0 { depth -= 1 }
         // The flat prefix already includes any space before this token.
         let columns = plan[i].flat - (if i == 0 { 0 } else { plan[i - 1].flat })
         if line || plan[i].line {
             if !line { push_source(mut out, 0, eol)? }
-            let end = plan[i].until.to_u64()
-            if end > i && (hanging.is_empty() || end < hanging[hanging.len() - 1].0) { hanging.push((end, depth)) }
+            if hang { hanging.push((end, depth)) }
             out.column = (depth + hanging.len()) * 2 + columns
             if plan[i].space { out.column -= 1 }
             push_source(mut out, depth + hanging.len(), src[lo..hi])?
@@ -85,54 +113,66 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
             if plan[i].space { push_source(mut out, 0, " ")? }
             push_source(mut out, 0, src[lo..hi])?
         }
+        if plan[i].multiline {
+            let last = hi
+            while last > lo && src.byte(last - 1) != '\n' && src.byte(last - 1) != '\r' { last -= 1 }
+            out.column = std.text.char_count(src[last..hi])
+        }
         let step = plan[i]
         match step.kind {
-            .Header { end } => layout_header(ts, mut plan, i, end, out.column)
-            .Conditional { end } => layout_choice(ts, mut plan, i, end, out.column)
+            .Header { end } => layout_header(ts, mut plan, i, end.to_u64(), out.column)
+            .Conditional { end } => layout_choice(ts, mut plan, i, end.to_u64(), out.column)
             _ => ()
         }
         if step.chain_end.to_u64() > i { layout_chain(ts, mut plan, i, step.chain_end.to_u64(), out.column, false) }
         if step.logical_end.to_u64() > i { layout_chain(ts, mut plan, i, step.logical_end.to_u64(), out.column, true) }
         if plan[i].mate.to_u64() > i {
             layout_group(ts, mut plan, i, out.column)
-            depth += 1
+            if !plan[i].compact { depth += 1 }
         }
         if plan[i].comma {
             push_source(mut out, 0, ",")?
             out.column += 1
-            out.commas.push(i.to_u32())
+            out.commas.push(CommaEdit { at: i.to_u32(), remove: false })
         }
         prev = hi
     }
     out
 }
 
-/// The lexer leaves only whitespace and ordinary line comments between tokens.
-/// A comment before a closer still belongs to the inner block. Copy through its
-/// last byte, even trailing spaces, and leave indentation of the next token to
-/// the caller. The End token gives us the final gap even in a comment-only file.
-priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u64, first: bool) -> bool fails { blood.Rejected } {
+/// Emit only gaps, never the inside of a token. Count CRLF as one break.
+/// Keep one blank between paragraphs, none at block or file boundaries.
+priv fn push_gap(mut out: SourceLayout, src: str, start: u64, end: u64, depth: u64, first: bool, edge: bool, closing: bool, eof: bool, eol: str) -> bool fails { blood.Rejected } {
     let at = start
-    let line_start = first
-    loop {
-        let ws = at
-        while at < end && (src.byte(at) == ' ' || src.byte(at) == '\t') { at += 1 }
-        if at == end {
-            return line_start
-        }
+    let breaks = 0u64
+    let leading = first
+    let inside = !edge
+    while at < end {
         let b = src.byte(at)
-        if b == '\n' || b == '\r' {
-            // Do not fuse two separate line breaks into a CRLF.
-            if b == '\n' && at > ws && ws > 0 && src.byte(ws - 1) == '\r' { push_source(mut out, 0, " ")? }
-            push_source(mut out, 0, src[at..at + 1])?
+        if b == '\r' || b == '\n' {
+            if b == '\r' && at + 1 < end && src.byte(at + 1) == '\n' { at += 1 }
+            breaks += 1
             at += 1
-            line_start = true
+        } else if b <= 32 {
+            at += 1
         } else {
+            if !leading {
+                push_source(mut out, 0, if breaks == 0 { " " } else { eol })?
+                if breaks > 1 && inside { push_source(mut out, 0, eol)? }
+            }
             let stop = std.bytes.find_byte2(src, at, end, '\n', '\r')
-            if line_start { push_source(mut out, depth, src[at..stop])? }
-            else { push_source(mut out, 0, src[ws..stop])? }
+            push_source(mut out, if leading || breaks > 0 { depth } else { 0 }, std.text.trim_end_view(src[at..stop]))?
             at = stop
-            line_start = false
+            breaks = 0
+            leading = false
+            inside = true
         }
     }
+    if eof {
+        if !leading { push_source(mut out, 0, eol)? }
+    } else if breaks > 0 && !leading {
+        push_source(mut out, 0, eol)?
+        if breaks > 1 && inside && !closing { push_source(mut out, 0, eol)? }
+    }
+    leading || breaks > 0
 }

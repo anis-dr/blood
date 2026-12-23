@@ -75,7 +75,7 @@ pub const VERB_SPECS: [VerbSpec; 19] = [
     VerbSpec { kind: CommandVerb.Load, verb: "load", args_help: "[--stage-only] DIR", flags: "--stage-only", store_policy: StorePolicy.ReadOnly, stage: blood.drive_core.ProfileStage.Stage, identity: true },
     VerbSpec { kind: CommandVerb.Check, verb: "check", args_help: "[PATH|SYM...]", flags: "", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Check, identity: true },
     VerbSpec { kind: CommandVerb.Lint, verb: "lint", args_help: "[--fix [--dry-run]] [--dead [--entry NAME]...] [NAME|FILE...]", flags: "--fix --dry-run --dead --entry=+", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Check, identity: true },
-    VerbSpec { kind: CommandVerb.Fmt, verb: "fmt", args_help: "[--check] FILE", flags: "--check", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.Check, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
+    VerbSpec { kind: CommandVerb.Fmt, verb: "fmt", args_help: "[--check] [--diff] (PATH... | - | --stdin)", flags: "--check --diff --stdin", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.Check, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
     VerbSpec { kind: CommandVerb.Test, verb: "test", args_help: "[TARGET...] [-k TEXT]... [--exact] [--tag TAG]... [--skip-tag TAG]... [-x | --fail-fast] [--all-reaching] [--list] [--last] [--failed] [--dev | --release] [--guard[=underflow]] [--asan | --tsan | --ubsan] [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm|native] [--trace] [--timeout SEC|TEST=SEC]... [--show-output] [--update] [--slowest N]", flags: "--all-reaching --timeout=+ -k=+ --exact --tag=+ --skip-tag=+ -x --fail-fast --show-output --update --list --last --failed --dev --release --guard? --asan --tsan --ubsan --trace --seed= --seeds= --fuzz= --engine= --replay= --slowest= --trials= --shrink-probes=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
     VerbSpec { kind: CommandVerb.Bench, verb: "bench", args_help: "[-k SUBSTR] [--samples N] [--warmup-ms MS] [--min-ms MS] [--hw] [--compare REF] [--save PATH|NAME] [--sums TSV] [--twin NAME] [FILE|DIR|NAME...]", flags: "-k= --samples= --warmup-ms= --min-ms= --hw --save= --compare= --sums= --twin=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
     VerbSpec { kind: CommandVerb.Show, verb: "show", args_help: "[--sig [--docs] | --docs | --callers [--kind calls|types|traits|impls|all] | --expanded] [--all] SYM...", flags: "--sig --docs --callers --expanded --all --kind=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false },
@@ -134,7 +134,7 @@ pub enum Command {
     Daemon { req: DaemonCommand }
     /// `blood lsp`: run the read-only language server over stdio.
     Lsp
-    Fmt { path: str, apply: Apply }
+    Fmt { paths: Vec<str>, apply: Apply, patch: bool }
     Query { cmd: QueryCmd }
     Guide { topic: str = "" }
 }
@@ -918,9 +918,14 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
             }
         }
         CommandVerb.Fmt => {
-            let path = take_one(mut pos, verb, "FILE")?
-            expect_done(mut pos, verb)?
-            Command.Fmt { path, apply: if split.switches.contains("--check") { .DryRun } else { .Commit } }
+            let paths: Vec<str> = []
+            if split.switches.contains("--stdin") { paths.push("-") }
+            while cursor_next(mut pos) is .Some(path) { paths.push(path) }
+            if paths.is_empty() || (paths.len() > 1 && paths.contains("-")) {
+                fail CliError.BadOperand { verb: "fmt", arg: "-", want: "one or more paths or stdin alone" }
+            }
+            let patch = split.switches.contains("--diff")
+            Command.Fmt { paths, apply: if patch || split.switches.contains("--check") { .DryRun } else { .Commit }, patch }
         }
         CommandVerb.Lsp => {
             expect_done(mut pos, "lsp")?
@@ -1042,7 +1047,7 @@ pub const EVERYDAY_VERBS: [EverydayVerb; 13] = [
     EverydayVerb { verb: "build", blurb: "compile binary, shared lib, wasm, or IR (-o, --dev, --opt, --lto, --pgo, --asan/--tsan/--ubsan)" },
     EverydayVerb { verb: "run", blurb: "build and run an entry or .blood script (--release, -- ARGS...)" },
     EverydayVerb { verb: "lint", blurb: "soundness, style & dead-code lints (--fix)" },
-    EverydayVerb { verb: "fmt", blurb: "format a source file in place (--check reports changes without writing)" },
+    EverydayVerb { verb: "fmt", blurb: "format files or directories, or read stdin with - (--check and --diff never write)" },
     EverydayVerb { verb: "map", blurb: "workspace tree, module deps & outline (many PATH|GLOB)" },
     EverydayVerb { verb: "show", blurb: "inspect symbols in one call: source, --sig, --callers" },
     EverydayVerb { verb: "profile", blurb: "1-screen runtime + compiler performance diagnosis" },

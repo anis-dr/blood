@@ -40,13 +40,13 @@ diff -ru editors/tree-sitter/queries/ editors/zed/languages/blood/ --exclude=con
 
 ## TextMate / VS Code
 
-`editors/textmate/` is a standalone VS Code extension providing `source.blood` highlighting (`blood.tmLanguage.json`) and bracket/comment rules (`language-configuration.json`). It also works in Cursor, Windsurf, VSCodium, and any TextMate-compatible highlighter (such as Shiki).
+`editors/textmate/` is a standalone VS Code extension providing `source.blood` highlighting (`blood.tmLanguage.json`) and bracket/comment rules (`language-configuration.json`). Its Format Document provider runs `blood fmt -` on unsaved text. It also works in Cursor, Windsurf, VSCodium, and any TextMate-compatible highlighter (such as Shiki).
 
 See [editors/textmate/README.md](./textmate/README.md) for local symlink and `.vsix` packaging instructions (`bunx @vscode/vsce package`).
 
 ## Zed
 
-`editors/zed/extension.toml` points `[grammars.blood]` at `https://github.com/anomalyco/tree-sitter-blood`, which holds the generated `src/parser.c` at its repository root. Language server configuration (`blood lsp`) is planned for a follow-up release; this extension provides syntax highlighting and language configuration only.
+`editors/zed/extension.toml` points `[grammars.blood]` at `https://github.com/anomalyco/tree-sitter-blood`, which holds the generated `src/parser.c` at its repository root. For formatting, merge [the Blood settings](./zed/settings.json) into your Zed settings and put the new `blood` binary on PATH. **Format Document** sends the buffer to `blood fmt -`. These settings also work with format on save.
 
 ### SHA-pinning flow
 
@@ -63,4 +63,4 @@ To test locally in Zed:
 
 ## Neovim
 
-See [editors/nvim/README.md](./nvim/README.md) for filetype detection (`ftdetect/blood.lua`) and `nvim-treesitter` registration.
+See [editors/nvim/README.md](./nvim/README.md) for the bundled `blood lsp` configuration, filetype detection (`ftdetect/blood.lua`) and `nvim-treesitter` registration.

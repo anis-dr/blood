@@ -604,6 +604,19 @@ jobs:
           BLOOD_DB: ${{ runner.temp }}/pr-store
         run: |
           "$RUNNER_TEMP/blood-pr" --frozen check compiler/
+      - name: Check formatter output and round trips with Stage-1
+        env:
+          BLOOD_DB: ${{ runner.temp }}/pr-store
+        run: |
+          set -eu
+          compiler="$RUNNER_TEMP/blood-pr"
+          "$compiler" fmt --check compiler/print/format_smoke_tests.blood
+          "$compiler" --frozen test compiler/{drive,lsp,print}/format_tests.blood compiler/print/format_smoke_tests.blood
+          sample="$RUNNER_TEMP/format-sample"
+          mkdir -p "$sample"
+          cp package.blood workspace.blood compiler/check/fails.blood std/perf.blood "$sample/"
+          "$compiler" fmt "$sample"
+          "$compiler" fmt --check "$sample"
       - name: New binary runs std/core_tests.blood
         env:
           BLOOD_DB: ${{ runner.temp }}/pr-store

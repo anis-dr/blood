@@ -952,9 +952,15 @@ priv fn expr_hoist_compound(mut tree: Surface, value: SurfaceExprId, exprs_start
 priv fn expr_dot_literal_ahead(c: ParseCursor) -> bool {
     if !peek_newline(c) || c.angle_tail is Option.Some || c.pos >= c.tokens.len() || c.tokens.len() - c.pos <= 1u64 { return false }
     let next = c.tokens[c.pos + 1]
-    (next.kind is Tok.Word && next.text.len != 0 && next.text.byte(0) >= 'A' && next.text.byte(0) <= 'Z')
-        || next.kind is Tok.TypeHead { k: TypeHead.String | TypeHead.Substring }
-        || next.kind is Tok.Punct { p: Punct.LBrace }
+    dot_starts_literal(next.kind, next.text)
+}
+
+/// A leading dot before a variant or anonymous record starts another
+/// expression. The formatter cannot break a receiver at such a dot.
+pub fn dot_starts_literal(kind: Tok, text: str) -> bool {
+    (kind is Tok.Word && text.len != 0 && text.byte(0) >= 'A' && text.byte(0) <= 'Z')
+        || kind is Tok.TypeHead { k: TypeHead.String | TypeHead.Substring }
+        || kind is Tok.Punct { p: Punct.LBrace }
 }
 
 /// A closer, separator or the end cannot start an operand, so an infix operator before one is

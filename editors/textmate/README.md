@@ -8,7 +8,7 @@ Works in VS Code, Cursor, Windsurf, and VSCodium.
 
 - TextMate syntax highlighting for `.blood` files (keywords, contextual concurrency expressions, raw identifiers, scalars, nested `${...}` interpolation, line-aligned `"""` block strings, `r"..."`/`r#"..."#` raw strings, `b"..."`/`c"..."` literals, `0b`/`0o`/`0x` integer literals, attributes, and `//`/`///` comments).
 - Auto-closing brackets and quotes, `//` line-comment toggling, and brace indentation rules.
-- Language server support (`blood lsp`) is planned for a follow-up release; this package provides syntax highlighting only.
+- **Format Document** runs `blood fmt -` on the unsaved buffer. Put a compiler with this command on PATH before opening VS Code. Set `"editor.defaultFormatter": "anomalyco.blood"` under `"[blood]"` if you have more than one formatter.
 
 ## Install
 

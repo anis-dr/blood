@@ -1,21 +1,110 @@
 namespace blood.drive
 
-/// Exit 1 means a clean parse would need edits. Exit 2 means we could not
-/// check or publish the file. Use the same regular-file replacement as lint.
-priv fn exec_fmt(path: str, apply: Apply) -> (str, u8) needs { std.sys.Fs, std.sys.Env } {
-    // The driver parses lossy argv. Never let an invalid byte select a different
-    // file whose name happens to contain the Unicode replacement character.
-    if path.contains(std.text.from_scalar(0xfffd)) {
-        for arg in std.os.args_bytes() {
-            if !std.bytes.is_valid_utf8(arg.view_of()) {
-                return ("fmt: expected a UTF-8 path\n", 2)
-            }
+/// A batch reports every refusal. A refusal outranks pending edits.
+priv fn exec_fmt(paths: [str], apply: Apply, patch: bool) -> (str, u8) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if paths.len == 1 && paths[0] == "-" {
+        let raw = std.sys.Stdio.read_all_bytes(blood.print.FORMAT_MAX_BYTES) ?? return ("fmt: cannot read stdin (16 MiB limit)\n", 2)
+        let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return ("fmt: stdin is not UTF-8\n", 2)
+        return fmt_text("-", src, apply, patch)
+    }
+    // The driver parses lossy argv. Never select a different file whose
+    // name happens to contain the Unicode replacement character.
+    for arg in std.os.args_bytes() {
+        if !std.bytes.is_valid_utf8(arg.view_of()) { return ("fmt: expected a UTF-8 path\n", 2) }
+    }
+    let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? return ("fmt: cannot determine working directory\n", 2) }
+    let pending: Vec<str> = []
+    let seen = Set.new<str>()
+    let output = ""
+    let code = 0u8
+    for path in paths {
+        if path.is_empty() { return ("fmt: empty path\n", 2) }
+        // Use the physical system directories for macOS's standard aliases.
+        let absolute = if std.os.target() is .MacOs && (path.starts_with("/tmp/") || path.starts_with("/var/") || path == "/tmp" || path == "/var") {
+            "/private$path"
+        } else { std.path.join_in(std.path.host_flavor(), cwd, path) }
+        pending.push(absolute)
+    }
+    let i = 0u64
+    while i < pending.len() {
+        let path = pending[i].clone()
+        i += 1
+        let (message, status) = fmt_path(cwd, path, i <= paths.len, mut pending, mut seen, apply, patch)
+        output.push(message)
+        if status > code { code = status }
+    }
+    (output, code)
+}
+
+priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, apply: Apply, patch: bool) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
+    let flavor = std.path.host_flavor()
+    let clean = std.path.normalize_in(flavor, raw)
+    let rel = std.path.relative_in(flavor, cwd, clean)
+    let path = if rel.starts_with("../") || rel == ".." { clean.clone() } else { rel }
+    if explicit {
+        let ancestor = if raw.starts_with("/") { "/" } else { "." }
+        for part in raw.split("/") {
+            if part.is_empty() || part == "." { continue }
+            ancestor = std.path.join(ancestor, part)
+            if ws_kind_at(ancestor) is .Some(.Symlink) { return ("fmt: $path contains a symbolic link\n", 2) }
         }
     }
-    let file = CheckoutFile { path: path.clone(), limit: blood.print.FORMAT_MAX_BYTES }
-    let .Some(bytes) = file.read() else { return ("fmt: cannot read $path as a regular file up to 16 MiB\n", 2) }
+    let stat = try { std.sys.Fs.lstat(clean)? } catch {
+        std.sys.IoError { kind, .. } => return ("fmt: $path: ${kind.message()}\n", 2)
+    }
+    if stat.kind is .Symlink { return ("", 0) }
+    if !seen.insert_str_view(clean) { return ("", 0) }
+    if stat.kind is .Dir {
+        let entries = std.sys.Fs.list(clean) ?? return ("fmt: cannot list $path\n", 2)
+        let children: Vec<str> = []
+        for entry in entries {
+            let name = entry.name
+            if entry.hidden || name.starts_with(".") || entry.kind is .Symlink | .Other { continue }
+            if entry.kind is .Dir {
+                if name == "node_modules" || name == "target" || name == "dist" || name == "generated" || name == "scratch" { continue }
+            } else if !name.ends_with(".blood") { continue }
+            children.push(std.path.join(clean, name))
+        }
+        children.sort()
+        for child in children { pending.push(child.clone()) }
+        return ("", 0)
+    }
+    if !(stat.kind is .File) { return ("fmt: $path is not a regular file\n", 2) }
+    if stat.len > blood.print.FORMAT_MAX_BYTES { return ("fmt: $path exceeds 16 MiB\n", 2) }
+    let file = CheckoutFile { path: clean.clone(), limit: blood.print.FORMAT_MAX_BYTES }
+    let .Some(bytes) = file.read() else { return ("fmt: cannot read regular file $path\n", 2) }
     let src = bytes_to_utf8(bytes) ?? return ("fmt: $path is not UTF-8\n", 2)
-    let out = try { blood.print.format_source(src)? } catch {
+    let (out, status) = fmt_text(path, src, apply, patch)
+    if status != 0 || apply is .DryRun { return (out, status) }
+    if src == out { return ("", 0) }
+    if std.os.target() is .Windows | .Wasm {
+        if file.read() != .Some(bytes) || !k2_replace_regular_file(clean, out) { return ("fmt: cannot replace $path\n", 2) }
+    } else {
+        let base = std.path.file_name(clean) ?? return ("fmt: invalid path $path\n", 2)
+        let parts = clean[1..clean.len()].clone().split("/")
+        let parent = match CheckedCheckoutWriter.open_parent("/", parts) {
+            .Ok(dir) => move dir
+            .Err(why) => return ("fmt: $path: $why\n", 2)
+        }
+        defer std.os.DirFd.close_quiet(move parent)
+        let original = match CheckedCheckoutWriter.read_writable_at(parent, base, .Some(blood.print.FORMAT_MAX_BYTES)) {
+            .Ok(f) => f
+            .Err(why) => return ("fmt: $path: $why\n", 2)
+        }
+        if original.text != src { return ("fmt: $path changed while formatting\n", 2) }
+        let writer = CheckedCheckoutWriter { temp_prefix: ".blood-fmt" }
+        match writer.replace_at(parent, base, original, out) {
+            .Stale => return ("fmt: $path changed while formatting\n", 2)
+            .Failed { why } => return ("fmt: $path: $why\n", 2)
+            .Published { sync_errno: .Some(err) } => return ("fmt: wrote $path but directory sync failed ($err)\n", 2)
+            .Published => ()
+        }
+    }
+    ("formatted $path\n", 0)
+}
+
+priv fn fmt_text(path: str, src: str, apply: Apply, patch: bool) -> (str, u8) {
+    let out = try { blood.drive_core.format_file(path, src)? } catch {
         blood.Rejected { diags } => {
             if diags.len() > 0 {
                 let d = diags[0]
@@ -26,9 +115,13 @@ priv fn exec_fmt(path: str, apply: Apply) -> (str, u8) needs { std.sys.Fs, std.s
             return ("fmt: cannot parse $path\n", 2)
         }
     }
+    if apply is .Commit { return (out, 0) }
     if src == out { return ("", 0) }
-    if apply is .DryRun { return ("would format $path\n", 1) }
-    if file.read() != .Some(bytes) { return ("fmt: $path changed while formatting\n", 2) }
-    if !k2_replace_regular_file(path, out) { return ("fmt: cannot replace $path\n", 2) }
-    ("formatted $path\n", 0)
+    if patch {
+        let label = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+        let bytes = diff.format_unified(src, out, "a/$label", "b/$label", 3)
+        let text = bytes_to_utf8(std.bytes.Bytes.into_vec(move bytes)) ?? return ("fmt: cannot render diff for $path\n", 2)
+        return (text, 1)
+    }
+    ("would format $path\n", 1)
 }

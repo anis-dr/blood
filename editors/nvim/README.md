@@ -2,7 +2,7 @@
 
 Filetype detection (`.blood` -> `blood`) and setup instructions for Tree-sitter highlighting in Neovim (0.10+).
 
-Language server configuration (`blood lsp`) is planned for a follow-up release; this directory provides filetype detection and syntax setup only.
+For formatting, put a build of Blood with `blood lsp` on PATH and add this directory to your runtime path. On Neovim 0.11+ enable the bundled configuration with `vim.lsp.enable('blood')`. Use `:lua vim.lsp.buf.format()` for the current buffer. A range expands to the declarations it touches. On 0.10, use the same command and filetype in your existing LSP setup.
 
 ## 1. Filetype detection
 

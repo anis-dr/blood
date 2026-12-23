@@ -1,0 +1,140 @@
+namespace blood.print
+
+/// Commas between pipes belong to the closure, even in a broken call.
+priv fn mark_pipes(index: [TokenBlock], ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u64, end: u64, last: u32) {
+    let open = start
+    while open < end && ts[open].kind is blood.Tok.Punct { p: .LParen } { open += 1 }
+    if open >= end || !(ts[open].kind is blood.Tok.Punct { p: .Pipe }) { return }
+    let close = if last == 0 { open + 1 } else { token_at(index, last) }
+    if close < end && ts[close].kind is blood.Tok.Punct { p: .Comma } { close += 1 }
+    if close > open && close < end && ts[close].kind is blood.Tok.Punct { p: .Pipe } {
+        plan[open].pipe_end = close.to_u32()
+        plan[close].pipe_close = true
+    }
+}
+
+priv fn mark_types(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>) {
+    for ty in tree.types {
+        let start = token_at(index, ty.span.lo)
+        if ts[start].span.lo == ty.span.lo { mark_value(ts, mut plan, start, token_at(index, ty.span.hi)) }
+        match ty.kind {
+            .Closure { params, .. } => {
+                let last = if params.is_empty() { 0u32 } else { tree.types[params[params.len() - 1].ty.index()].span.hi }
+                mark_pipes(index, ts, mut plan, token_at(index, ty.span.lo), token_at(index, ty.span.hi), last)
+            }
+            .Path { args, .. } => mark_arguments(index, ts, tree, mut plan, args)
+            .Tuple { items } => {
+                let open = tuple_open(index, ts, plan, ty.span)
+                plan[open].kind = if items.len() == 1 { .SingleTuple } else { .Tuple }
+            }
+            _ => ()
+        }
+    }
+    for pat in tree.pats {
+        if pat.kind is .Or { alts } {
+            let start = token_at(index, pat.span.lo)
+            let end = token_at(index, pat.span.hi)
+            plan[start].logical_end = end.to_u32()
+            for alt in alts {
+                let pipe = token_at(index, tree.pats[alt.index()].span.hi)
+                if pipe < end && ts[pipe].kind is blood.Tok.Punct { p: .Pipe } {
+                    plan[pipe].wrap = 1
+                    plan[start].level = 1
+                    plan[pipe].until = end.to_u32()
+                }
+            }
+        }
+    }
+}
+
+/// Only pair physical angle tokens. A shared >> still belongs to the
+/// lexer, so never split it to introduce a comma or a break.
+priv fn mark_generics(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>, params: [blood.SurfaceGeneric]) {
+    if params.len == 0 { return }
+    let last = params[params.len - 1]
+    let end = if last.default is .Some(id) { tree.types[id.index()].span.hi } else { last.span.hi }
+    mark_angles(index, ts, mut plan, params[0].span.lo, end)
+}
+
+priv fn mark_arguments(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut plan: Vec<LayoutToken>, args: [blood.SurfaceTyId]) {
+    if args.len == 0 { return }
+    mark_angles(index, ts, mut plan, tree.types[args[0].index()].span.lo, tree.types[args[args.len - 1].index()].span.hi)
+}
+
+priv fn mark_angles(index: [TokenBlock], ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u32, end: u32) {
+    let first = token_at(index, start)
+    let close = token_at(index, end)
+    if first == 0 || close <= first || ts[close - 1].span.hi > end { return }
+    if ts[close].kind is blood.Tok.Punct { p: .Comma } { close += 1 }
+    if !(ts[first - 1].kind is blood.Tok.Punct { p: .Lt }) || !(ts[close].kind is blood.Tok.Punct { p: .Gt }) { return }
+    plan[first - 1].kind = .Angles
+    plan[first - 1].mate = close.to_u32()
+    plan[close].kind = .AngleEnd
+    plan[close].mate = (first - 1).to_u32()
+}
+
+/// Start after the declared name. A closure return type can own a fails
+/// clause of its own, so skip the complete return span as well.
+priv fn mark_header(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, name_end: u64, end: u64, after: u64) {
+    let i = name_end
+    if i < end && plan[i].kind is .Angles { i = group_end(plan, i) + 1 }
+    if i < end && ts[i].kind is blood.Tok.Punct { p: .LParen } {
+        plan[i].kind = .Signature
+        i = group_end(plan, i) + 1
+    }
+    if i < after { i = after }
+    while i < end {
+        if ts[i].kind is blood.Tok.Context { k: .Needs | .Fails | .Where } || ts[i].kind is blood.Tok.Keyword { k: .Requires | .Ensures } {
+            plan[i].clause = true
+            if ts[i + 1].kind is blood.Tok.Punct { p: .LBrace } && !(ts[i].kind is blood.Tok.Keyword { k: .Ensures }) {
+                plan[i + 1].kind = .Row
+            }
+        }
+        i = group_end(plan, i) + 1
+    }
+}
+
+/// Only an explicit separator or the edge of a known list can lose a
+/// newline. In particular, two comma-less arguments can never fuse.
+priv fn mark_gaps(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>) {
+    let stack: Vec<u64> = []
+    for i in 0..ts.len {
+        if i > 0 {
+            let prev = ts[i - 1]
+            let open = if stack.is_empty() { 0u64 } else { stack[stack.len() - 1] }
+            let list = !stack.is_empty() && plan[open].kind is .Signature | .Row | .Call | .List | .Tuple | .Record | .Angles
+            if list && (open + 1 == i || plan[open].mate.to_u64() == i || prev.kind is blood.Tok.Punct { p: .Comma }) {
+                plan[i].soft = true
+            }
+            if prev.kind is blood.Tok.Punct { p: .RBrace } && ts[i].kind is blood.Tok.Keyword { k: .Else } { plan[i].soft = true }
+            if ts[i].kind is blood.Tok.Punct { p: .LBrace } && plan[i].kind is .Choice { plan[i].soft = true }
+            if plan[open].kind is .Closure && prev.kind is blood.Tok.Punct { p: .FatArrow } {
+                plan[i].until = 0
+                plan[i].rhs = 0
+            }
+            if plan[i].receiver || plan[i].wrap > 0 || plan[i - 1].wrap > 0 || plan[i - 1].mate.to_u64() == i {
+                plan[i].soft = true
+            }
+            if plan[i].comment || plan[i].line || prev.kind is .Doc { plan[i].soft = false }
+        }
+        if plan[i].mate.to_u64() > i { stack.push(i) }
+        else if !stack.is_empty() && plan[stack[stack.len() - 1]].mate.to_u64() == i { stack.truncate(stack.len() - 1) }
+    }
+}
+
+/// Borrow the extent of the parsed value, not the surrounding statement:
+/// a hanging indent must end before the following arm or declaration.
+priv fn mark_value(ts: [blood.SourceToken], mut plan: Vec<LayoutToken>, start: u64, end: u64) {
+    if start == 0 || start >= end { return }
+    if ts[start].kind is blood.Tok.Punct { p: .LBrace } { return }
+    if ts[start - 1].kind is blood.Tok.Punct { p: .Assign | .Colon | .FatArrow | .Arrow } {
+        plan[start].until = end.to_u32()
+        plan[start].rhs = end.to_u32()
+    }
+}
+
+priv fn tuple_open(index: [TokenBlock], ts: [blood.SourceToken], plan: [LayoutToken], span: blood.TextSpan) -> u64 {
+    let i = token_at(index, span.lo)
+    while i + 1 < ts.len && ts[i + 1].kind is blood.Tok.Punct { p: .LParen } && plan[i].mate == plan[i + 1].mate + 1 { i += 1 }
+    if ts[i].kind is blood.Tok.Punct { p: .LParen } { i } else { ts.len - 1 }
+}

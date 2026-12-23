@@ -2,7 +2,7 @@
 ///
 /// Covers lifecycle (`initialize`, `initialized`, `shutdown`, `exit`), cancellation
 /// (`$/cancelRequest`), full-document sync (`didOpen`, `didChange`, `didSave`, `didClose`), and
-/// diagnostics, navigation, symbols, folding and whole-document formatting.
+/// diagnostics, navigation, symbols, folding and document and range formatting.
 namespace blood.lsp;
 
 /// JSON-RPC protocol version string required on every message.
@@ -239,6 +239,7 @@ pub struct ServerCapabilities {
     workspace_symbol_provider: bool,
     folding_range_provider: bool,
     pub document_formatting_provider: bool,
+    pub document_range_formatting_provider: bool,
 }
 
 /// Result returned by `initialize`.
@@ -340,6 +341,7 @@ priv struct FormattingOptions {
 priv struct DocumentFormattingParams {
     @std.Json(rename: "textDocument") priv text_document: TextDocumentIdentifier
     priv options: FormattingOptions
+    priv range: Option<Range> = .None
 }
 
 /// Parameters of `textDocument/foldingRange`.

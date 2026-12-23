@@ -157,6 +157,7 @@ pub fn default_capabilities(enc: PositionEncoding) -> ServerCapabilities {
         workspace_symbol_provider: true,
         folding_range_provider: true,
         document_formatting_provider: true,
+        document_range_formatting_provider: true,
     }
 }
 
@@ -349,11 +350,47 @@ priv fn collect_open_docs(s: Server) -> Vec<OpenDoc> {
 
 /// Format the current overlay only. The edit ends in the original document,
 /// including a possible final line break. The client owns applying the edit.
-priv fn formatting_edits(doc: OpenDoc, enc: PositionEncoding) -> Vec<TextEdit> {
-    let text = blood.print.format_source(doc.text) ?? return []
+priv fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<Range>) -> Vec<TextEdit> {
+    let path = uri_to_path(doc.uri) ?? doc.uri.clone()
+    let text = blood.drive_core.format_file(path, doc.text) ?? return []
     if text == doc.text { return [] }
+    if selection is .Some(range) {
+        let lo = doc.index.position_to_offset(doc.text, range.start, enc)
+        let hi = doc.index.position_to_offset(doc.text, range.end, enc)
+        if hi < lo || doc.index.offset_to_position(doc.text, lo, enc) != range.start || doc.index.offset_to_position(doc.text, hi, enc) != range.end { return [] }
+        if lo > 0 || hi < doc.text.len() {
+            return selected_items(doc, enc, text, lo, hi)
+        }
+    }
     let end = doc.index.offset_to_position(doc.text, doc.text.len(), enc)
     [TextEdit { range: Range { start: Position { line: 0, character: 0 }, end }, new_text: text }]
+}
+
+/// Expand a selection to complete declarations. Keep both boundaries in
+/// source bytes, including neighboring comments. Reformat the proposed
+/// splice as a whole to reject edits that would change the surrounding parse.
+priv fn selected_items(doc: OpenDoc, enc: PositionEncoding, text: str, lo: u64, hi: u64) -> Vec<TextEdit> {
+    let before = blood.parse(doc.text) ?? return []
+    let after = blood.parse(text) ?? return []
+    if before.items.len() != after.items.len() { return [] }
+    let first = before.items.len()
+    let last = 0u64
+    for i in 0..before.items.len() {
+        let span = before.items[i].span
+        if span.hi.to_u64() <= lo || (span.lo.to_u64() >= hi && (hi > lo || span.lo.to_u64() > lo)) { continue }
+        if first > i { first = i }
+        last = i
+    }
+    if first >= before.items.len() { return [] }
+    let start = before.items[first].span.lo.to_u64()
+    let end = before.items[last].span.hi.to_u64()
+    let replacement = text[after.items[first].span.lo.to_u64()..after.items[last].span.hi.to_u64()]
+    if replacement == doc.text[start..end] { return [] }
+    let candidate = "${doc.text[0..start]}$replacement${doc.text[end..doc.text.len()]}"
+    let check = blood.print.format_source(candidate) ?? return []
+    if check != text { return [] }
+    let range = Range { start: doc.index.offset_to_position(doc.text, start, enc), end: doc.index.offset_to_position(doc.text, end, enc) }
+    [TextEdit { range, new_text: replacement.clone() }]
 }
 
 fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) -> Vec<LspEvent> {
@@ -413,10 +450,12 @@ fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) 
             },
         }
     }
-    if method == "textDocument/formatting" {
+    if method == "textDocument/formatting" || method == "textDocument/rangeFormatting" {
         let params = std.json.decode<DocumentFormattingParams>(params_json) ?? return single_err_reply(id, ERR_INVALID_PARAMS, "invalid formatting params")
+        let partial = method == "textDocument/rangeFormatting"
+        if partial && params.range is .None { return single_err_reply(id, ERR_INVALID_PARAMS, "missing formatting range") }
         let edits = match s.docs.get_cloned(params.text_document.uri) {
-            .Some(doc) => formatting_edits(doc, s.encoding)
+            .Some(doc) => formatting_edits(doc, s.encoding, if partial { params.range } else { .None })
             .None => []
         }
         return send_event(encode_rpc_response(rpc_ok(id, std.json.encode<Vec<TextEdit>>(edits))))

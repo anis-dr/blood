@@ -1,0 +1,35 @@
+namespace blood.drive_core
+
+/// CLI paths and editor URIs use the same grammar. Stdin has no file name,
+/// so dispatch on the first non-doc token, which cannot start a declaration.
+pub fn format_file(path: str, src: str) -> str fails { blood.Rejected } {
+    if src.len() > blood.print.FORMAT_MAX_BYTES { fail blood.parse_gap(0, "source exceeds format byte limit") }
+    let name = std.path.file_name(path) ?? ""
+    if path == "-" {
+        for token in blood.parse_lex(src)? {
+            if token.kind is .Doc { continue }
+            name = match src[token.span.lo.to_u64()..token.span.hi.to_u64()] {
+                "Package" => "package.blood"
+                "Workspace" => "workspace.blood"
+                _ => ""
+            }
+            break
+        }
+    }
+    if name != "package.blood" && name != "workspace.blood" { return blood.print.format_source(src)? }
+    let workspace = name == "workspace.blood"
+    validate_manifest(src, workspace)?
+    let out = blood.print.format_data(src)?
+    if out != src { validate_manifest(out, workspace)? }
+    out
+}
+
+priv fn validate_manifest(src: str, workspace: bool) fails { blood.Rejected } {
+    try {
+        if workspace { let _ = pkg_workspace_decode(src)? }
+        else { let _ = pkg_decode(src)? }
+    } catch {
+        blood.Rejected { diags } => fail blood.Rejected { diags }
+        err => fail blood.parse_gap(0, pkg_error_at(src, err))
+    }
+}

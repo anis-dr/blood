@@ -894,11 +894,13 @@ test "cli_parse: blood toolchain parses subcommands with StorePolicy.NoStore" {
     assert verb_store_policy("toolchain") is StorePolicy.NoStore && !verb_identity("toolchain") && retired_verb_hint("toolchain") is Option.None
 }
 
-test "cli_parse: fmt takes one file and never opens a store" {
-    assert pa(["fmt", "a.blood"])?.cmd is Command.Fmt { path: "a.blood", apply: .Commit }
-    assert pa(["fmt", "--check", "a.blood"])?.cmd is Command.Fmt { path: "a.blood", apply: .DryRun }
+test "cli_parse: fmt accepts multiple paths or stdin and never opens a store" {
+    assert pa(["fmt", "a.blood"])?.cmd is Command.Fmt { paths, apply: .Commit, patch: false } && paths == ["a.blood"]
+    assert pa(["fmt", "--check", "a.blood"])?.cmd is Command.Fmt { paths, apply: .DryRun, patch: false } && paths == ["a.blood"]
+    assert pa(["fmt", "--diff", "a", "b"])?.cmd is Command.Fmt { paths, patch: true, apply: .DryRun } && paths == ["a", "b"]
+    assert pa(["fmt", "--stdin"])?.cmd is Command.Fmt { paths, .. } && paths == ["-"]
     assert verb_store_policy("fmt") is .NoStore && !verb_identity("fmt")
-    let invalid: Vec<Vec<str>> = [["fmt"], ["fmt", "a", "b"], ["fmt", "--write", "a"], ["fmt", "--frozen", "a"]]
+    let invalid: Vec<Vec<str>> = [["fmt"], ["fmt", "-", "b"], ["fmt", "--write", "a"], ["fmt", "--frozen", "a"]]
     for args in invalid {
         assert (try pa(args)).is_err()
     }
@@ -1315,7 +1317,7 @@ priv fn is_query_routed_verb(verb: str) -> bool {
 }
 
 priv fn sample_argv_for_flag(verb: str, flag: str) -> Vec<str> {
-    if verb == "fmt" { return ["fmt", flag.clone(), "main.blood"] }
+    if verb == "fmt" { return if flag == "--stdin" { ["fmt", "--stdin"] } else { ["fmt", flag.clone(), "main.blood"] } }
     if verb == "load" { return ["load", flag.clone(), "."] }
     if verb == "lint" {
         if flag == "--dry-run" { return ["lint", "--fix", "--dry-run"] }

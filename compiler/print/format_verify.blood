@@ -25,22 +25,36 @@ priv fn token_at(index: [TokenBlock], offset: u32) -> u64 {
     block.first + (block.starts & before).popcount()
 }
 
-/// Map each original token to its exact output spelling. Only the commas the
-/// renderer emitted at known list boundaries may be absent from the input.
-priv fn same_syntax(src: str, ts: [blood.SourceToken], index: [TokenBlock], a: blood.Surface, out: str, next: [blood.SourceToken], commas: [u32], b: blood.Surface) -> bool {
-    if ts.len + commas.len != next.len { return false }
+@derive(Copy)
+priv struct CommaEdit { priv at: u32, priv remove: bool }
+
+/// Account for each optional list comma individually. A removed comma maps
+/// to the zero-width position after its element. Never ignore other changes.
+priv fn same_syntax(src: str, ts: [blood.SourceToken], index: [TokenBlock], a: blood.Surface, out: str, next: [blood.SourceToken], commas: [CommaEdit], b: blood.Surface) -> bool {
     let mapped = Vec.with_capacity<blood.TextSpan>(ts.len)
-    let added = 0u64
+    let edit = 0u64
+    let j = 0u64
     for i in 0..ts.len {
-        let t = next[i + added]
+        let changed = edit < commas.len && commas[edit].at.to_u64() == i
+        if changed && commas[edit].remove {
+            if i == 0 || !(ts[i].kind is blood.Tok.Punct { p: .Comma }) { return false }
+            let at = mapped[i - 1].hi
+            mapped.push(blood.TextSpan { lo: at, hi: at })
+            edit += 1
+            continue
+        }
+        if j >= next.len { return false }
+        let t = next[j]
         if ts[i].kind != t.kind || src[ts[i].span.lo.to_u64()..ts[i].span.hi.to_u64()] != out[t.span.lo.to_u64()..t.span.hi.to_u64()] { return false }
         mapped.push(t.span)
-        if added < commas.len && commas[added].to_u64() == i {
-            if !(next[i + added + 1].kind is blood.Tok.Punct { p: .Comma }) { return false }
-            added += 1
+        j += 1
+        if changed {
+            if j >= next.len || !(next[j].kind is blood.Tok.Punct { p: .Comma }) { return false }
+            edit += 1
+            j += 1
         }
     }
-    if added != commas.len || a.docs.len() != b.docs.len() || a.exprs.len() != b.exprs.len()
+    if edit != commas.len || j != next.len || a.docs.len() != b.docs.len() || a.exprs.len() != b.exprs.len()
         || a.types.len() != b.types.len() || a.pats.len() != b.pats.len() || a.scopes.len() != b.scopes.len() { return false }
     for i in 0..a.docs.len() {
         if mapped[token_at(index, a.docs[i].target)].lo != b.docs[i].target { return false }

@@ -1,7 +1,7 @@
 {
   "name": "blood",
   "displayName": "Blood",
-  "description": "Blood language support: syntax highlighting via TextMate",
+  "description": "Blood language support: syntax highlighting and formatting",
   "version": "0.1.0",
   "publisher": "anomalyco",
   "license": "MIT",
@@ -26,7 +26,12 @@
   "categories": [
     "Programming Languages"
   ],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:blood"],
   "contributes": {
+    "configurationDefaults": {
+      "[blood]": { "editor.tabSize": 2, "editor.insertSpaces": true }
+    },
     "languages": [
       {
         "id": "blood",

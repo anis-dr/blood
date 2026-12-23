@@ -7,6 +7,17 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 ```
 
+## Formatting source
+
+`blood fmt src tests/main.blood` updates source files in place. It uses two spaces per level with a soft 80-column limit. A nonempty file ends in one line break. Comments, strings and significant line breaks can keep a line over the limit.
+
+- Preview a patch with `blood fmt --diff .`. Use `blood fmt --check .` for a list of files that need edits. Both leave files untouched and exit 0 for clean input, 1 for pending edits and 2 on error. Add `--json` for the command envelope.
+- `blood fmt -` or `blood fmt --stdin` reads a single buffer and prints the result. [Editor setup](../editors/README.md) covers VS Code, Neovim and Zed.
+- Directory walks include `package.blood` and `workspace.blood`. They skip links, hidden entries and directories named `target`, `dist`, `node_modules`, `generated` or `scratch`. Explicit paths can select excluded sources. Symlinks are refused when named directly.
+- Input and output are each limited to 16 MiB per file. The formatter rejects invalid files and verifies syntax and stability before replacing a file. A batch can update valid files even when another file fails.
+
+## Reading a signature
+
 Read the signature first. This program uses standard I/O, and it can fail with an I/O error. The `?` shows where.
 
 Blood leaves out what the compiler already knows, like a type the context fixes or which `Stdio` to use. The words that stay tell the reader something: `mut` lets a call change a value, `move` takes it, `.clone()` copies it, and `?` passes a failure up. Cut the words that say nothing, and never hide a copy or a failure.

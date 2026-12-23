@@ -2,7 +2,8 @@ namespace blood.print
 
 priv fn assert_format(src: str, want: str) fails { blood.Rejected } {
     let got = format_source(src)?
-    assert got == want
+    let expected = if want.is_empty() || want.ends_with("\n") { want.clone() } else { "${want}\n" }
+    assert got == expected
     assert format_source(got)? == got
 }
 
@@ -10,14 +11,14 @@ test "format preserves scripts, docs, intervening comments and CRLF" {
     let bom = std.text.from_scalar(0xfeff)
     let header = "${bom}#!/usr/bin/env blood  \r\n"
     let src = "  /// naïve 🩸  \r\n  // { note }  \r\n fn f() {  \r\n\twork()  // ]  \r\n  \r\n// end  \r\n  } \t"
-    let want = "/// naïve 🩸  \r\n// { note }  \r\nfn f() {\r\n  work()  // ]  \r\n\r\n  // end  \r\n}"
+    let want = "/// naïve 🩸  \r\n// { note }\r\nfn f() {\r\n  work() // ]\r\n\r\n  // end\r\n}\r\n"
     assert_format("$header$src", "$header$want")?
     let tree = blood.parse(format_source("$header$src")?)?
     assert tree.docs.len() == 1
     assert tree.docs[0].target == tree.items[0].span.lo
-    assert_format("  // only  \n\t\n // tail  ", "// only  \n\n// tail  ")?
+    assert_format("  // only  \n\t\n // tail  ", "// only\n\n// tail")?
     assert_format("$bom   fn f() {}", "${bom}fn f() {}")?
-    assert_format("\r \n", "\r \n")?
+    assert_format("\r \n", "")?
     assert_format("", "")?
 }
 
@@ -30,12 +31,12 @@ test "format leaves raw, quoted and interpolated block strings opaque" {
 
 test "format indents effects, closures and nested match arms" {
     assert_format("fn f() needs {\nS\n} fails { E } {\nxs.map { x =>\nmatch x {\n.Some(y) => {\ny\n},\n.None => 0\n}\n}\n}\n",
-        "fn f()\n  needs {\n    S,\n  }\n  fails { E }\n{\n  xs.map { x =>\n    match x {\n      .Some(y) => {\n        y\n      },\n      .None => 0,\n    }\n  }\n}\n")?
+        "fn f() needs { S } fails { E } {\n  xs.map { x =>\n    match x {\n      .Some(y) => {\n        y\n      }\n      .None => 0,\n    }\n  }\n}\n")?
 }
 
 test "format preserves tight minus arguments and a separate bracket statement" {
     let got = format_source("fn f() {\napply(a\n-1)\n[b]\n}")?
-    assert got == "fn f() {\n  apply(\n    a\n    -1\n  )\n  [b]\n}"
+    assert got == "fn f() {\n  apply(\n    a\n    -1\n  )\n  [b]\n}\n"
     let tree = blood.parse(got)?
     let split = false
     let list = false
@@ -59,21 +60,21 @@ test "format refuses malformed source and detached docs" {
 
 test "format indents parsed continuations without treating variants as receivers" {
     assert_format("fn f() {\nlet ok = a\n&& b ||\nc\nxs\n.map(f)\n}",
-        "fn f() {\n  let ok = a\n    && b\n    || c\n  xs\n    .map(f)\n}")?
+        "fn f() {\n  let ok = a && b || c\n  xs.map(f)\n}")?
 }
 
 test "format bounds input and expansion for tokens and comment-only gaps" {
     for src in ["fn f() {\nx\n}", "fn f() {\n// note\n// another\n}"] {
         let out = format_source(src)?
-        assert (try format_bounded(src, src.len() - 1)).is_err()
-        assert (try format_bounded(src, src.len())).is_err()
-        assert format_bounded(src, out.len())? == out
+        assert (try format_bounded(src, src.len() - 1, false)).is_err()
+        assert (try format_bounded(src, src.len(), false)).is_err()
+        assert format_bounded(src, out.len(), false)? == out
     }
 }
 
 test "format carries a continuation through a call but stops before the if body" {
     let src = "fn f() {\nlet req = build()\n.with_options(\nvalue,\n)?\nif ok\n&& check(\nreq,\n) {\nrun()\n}\n}"
-    let want = "fn f() {\n  let req = build()\n    .with_options(\n      value,\n    )?\n  if ok\n    && check(\n      req,\n    ) {\n    run()\n  }\n}"
+    let want = "fn f() {\n  let req = build().with_options(value)?\n  if ok && check(req) {\n    run()\n  }\n}"
     assert_format(src, want)?
 }
 
@@ -81,12 +82,12 @@ test "format nests catch arms and breaks a call around a record" {
     assert_format("fn f(){let x=open() catch { e=>{\nreport(e)\nreturn\n} }}",
         "fn f() {\n  let x = open() catch {\n    e => {\n      report(e)\n      return\n    }\n  }\n}")?
     assert_format("fn save(){put(mut db,Row {a:1,b:2 // keep  \nc:3},limit)} // EOF",
-        "fn save() {\n  put(\n    mut db,\n    Row {\n      a: 1,\n      b: 2, // keep  \n      c: 3,\n    },\n    limit,\n  )\n} // EOF")?
+        "fn save() {\n  put(\n    mut db,\n    Row {\n      a: 1,\n      b: 2, // keep\n      c: 3,\n    },\n    limit,\n  )\n} // EOF")?
 }
 
 test "format breaks a whole conditional chain and leaves short value choices flat" {
     assert_format("fn f(){let v=if a{1}else if b{2}\nelse{3}\nif ready{start();run()}else{wait()}\nif ok{v}else{0}}",
-        "fn f() {\n  let v = if a {\n    1\n  } else if b {\n    2\n  } else {\n    3\n  }\n  if ready {\n    start();\n    run()\n  } else {\n    wait()\n  }\n  if ok { v } else { 0 }\n}")?
+        "fn f() {\n  let v = if a { 1 } else if b { 2 } else { 3 }\n  if ready {\n    start();\n    run()\n  } else {\n    wait()\n  }\n  if ok { v } else { 0 }\n}")?
     assert_format("fn f(){if x{a()}else{b()}\nif y{return 1}else{2}}",
         "fn f() {\n  if x {\n    a()\n  } else {\n    b()\n  }\n  if y {\n    return 1\n  } else {\n    2\n  }\n}")?
 }
@@ -109,7 +110,7 @@ test "format fits return types and hangs contract and effect clauses" {
 
 test "format breaks only the operators belonging to each chain" {
     assert_format("fn f(){first_condition &&\n(second_condition ||\nthird_condition) && (x-y).to_f64()>0}",
-        "fn f() {\n  first_condition\n    && (\n      second_condition\n        || third_condition\n    )\n    && (x - y).to_f64() > 0\n}")?
+        "fn f() {\n  first_condition\n    && (second_condition || third_condition)\n    && (x - y).to_f64() > 0\n}")?
     assert_format("fn f(){client.request(important_document).with_header(key,value).with_options(token,timeout)}",
         "fn f() {\n  client.request(important_document)\n    .with_header(key, value)\n    .with_options(token, timeout)\n}")?
 }
@@ -141,4 +142,91 @@ test "format fits Unicode literals by scalar count at the column limit" {
     let over = "${fit}🩸"
     assert_format("fn f(){draw(\"$fit\",value)\ndraw(\"$over\",value)}",
         "fn f() {\n  draw(\"$fit\", value)\n  draw(\n    \"$over\",\n    value,\n  )\n}")?
+}
+
+test "format equivalent lists without removing singleton tuple separators" {
+    for src in ["fn f(a:u64,){foo([1,2,],(a,),)}", "fn f(\na: u64\n)\n{\nfoo(\n[1, 2],\n(a,)\n)\n}"] {
+        assert_format(src, "fn f(a: u64) {\n  foo([1, 2], (a,))\n}")?
+    }
+    assert_format("\n\nfn f(){\n\n1    // ok  \n\n\n2\n\n}\n\n", "fn f() {\n  1 // ok\n\n  2\n}")?
+    assert_format("fn a(){1}fn b(){2}", "fn a() {\n  1\n}\nfn b() {\n  2\n}")?
+}
+
+test "format closure commas belong to the closure and contextual names remain names" {
+    let src = "pub fn Fault.needs(stage:Stage,item:str,callee:DefId,site:blood.Site)->Fault{result}fn fails(x:u64)->where{x}fn where(){sort(very_long_collection_name,| a:FrameSpan,b:FrameSpan |->Ordering{a.compare(b)})}"
+    let text = format_source(src)?
+    assert text.contains("pub fn Fault.needs(")
+    assert text.contains("fn fails(x: u64) -> where {")
+    assert text.contains("fn where() {")
+    assert text.contains("|a: FrameSpan, b: FrameSpan| -> Ordering")
+    assert format_source(text)? == text
+    let sig = format_source("fn run_long(first_long_param_name:u64,second_long_param_name:u64,f:|u64,u64|->bool fails E)->bool fails E{f(1,2)?}")?
+    assert sig.contains("f: |u64, u64| -> bool fails E,")
+    assert_format("fn f(){let f=| x ,y |x+y\nmatch v{.A|.B=>1}}", "fn f() {\n  let f = |x, y| x + y\n  match v {\n    .A | .B => 1,\n  }\n}")?
+}
+
+test "format continuations and comments stay with the syntax that owns them" {
+    assert_format("fn f(){let n=\n// why\ncompute(1,2)\nlet v=x\n?? y\nlet a=x && // why\ny}",
+        "fn f() {\n  let n =\n    // why\n    compute(1, 2)\n  let v = x ?? y\n  let a = x && // why\n    y\n}")?
+    assert_format("fn f(){let x=1\n{1}}", "fn f() {\n  let x = 1\n  {\n    1\n  }\n}")?
+    let text = format_source("fn f(){let eligible=!entry.hidden && entry.bytes>=policy.minimum_bytes && policy.includes(entry.path,entry.modified,entry.owner)}")?
+    assert text.contains("\n    && entry.bytes >= policy.minimum_bytes\n    && policy.includes(")
+    assert format_source(text)? == text
+}
+
+test "format round trips compiler and standard library sources" {
+    provide { std.sys.Host } {
+        for path in ["compiler/check/fails.blood", "compiler/drive_core/types.blood", "compiler/asm/native/check_frame.blood", "compiler/asm/native/regalloc.blood", "std/perf.blood"] {
+            let src = std.sys.Fs.read_text(std.path.join(blood.parse_repo_root(), path))?
+            let out = format_source(src)?
+            assert out.ends_with("\n") && !out.ends_with("\n\n")
+            assert !out.contains("fn\n  fails(") && !out.contains("Fault.\n  needs(")
+            assert !out.contains("|a: FrameSpan,\n") && !out.contains("... mut attr:")
+            assert format_source(out)? == out
+        }
+    }
+}
+
+test "format equivalent breaks within expressions while keeping statement separators" {
+    for pair in [
+        ("x + b +\nc * d", "x + b + c * d"),
+        ("x\n.second()", "x.second()"),
+        ("x\n&& y", "x && y"),
+        ("match x {.A=>{\n},}", "match x {.A=>{}}"),
+        ("call(|x,y| {a(x);a(y)},)", "call(|x,y| {a(x);a(y)})"),
+        ("apply(a\n-1,)", "apply(a\n-1)"),
+        ("[1\n2\n3,]", "[1\n2\n3]")
+    ] {
+        let a = format_source("fn f(){${pair.0}}")?
+        let b = format_source("fn f(){${pair.1}}")?
+        assert a == b && format_source(a)? == a
+    }
+    let src = "fn f(){loop {let _ = try {match section {\"Media & Backups\"|\"Installers\"|\"Large & Old Files\"|\"Caches & Logs\"=>{},}} catch {e=>false}}}"
+    let out = format_source(src)?
+    assert out.contains("\n          | \"Installers\"") && format_source(out)? == out
+}
+
+test "format long arithmetic, generics, assignment, field chains and nested calls" {
+    let src = "fn f<FirstVeryLongTypeParameter,SecondVeryLongTypeParameter,ThirdVeryLongTypeParameter>(){let a=first_real_value+second_real_value+third_real_value+fourth_real_value+fifth_real_value\nlet long_variable_name_with_qualifier=another_long_variable_name_with_qualifier\nvalue.first_long_field.second_long_field.third_long_field.fourth_long_field.last_long_field\nreturn foo(bar(baz(lookup(first_really_long_variable_name,second_really_long_variable_name))))}"
+    let out = format_source(src)?
+    assert out.contains("fn f<\n") && out.contains(" +\n")
+    assert out.contains("qualifier =\n    another") && out.contains("\n    .second_long_field")
+    assert out.contains("return foo(bar(baz(lookup(\n    first")
+    assert format_source(out)? == out
+}
+
+test "format measures the line after a multiline literal and preserves comment gaps by commas" {
+    let long = std.text.repeat("a", 100)
+    let raw = "r#\"$long\nend\"#"
+    let src = "fn f(){let s=$raw + short_call(a,b,c)\ncall(value // keep\n,)}"
+    let out = format_source(src)?
+    assert out.contains("end\"# + short_call(a, b, c)") && out.contains("value // keep")
+    assert format_source(out)? == out
+}
+
+test "format type arguments stop before later comparisons and shared angle tails" {
+    let src = "fn f(){let part:Vec<(u64,std.Result<Option<blood.Hash>,EmitFault>)>=[]\nlet a:Map<str,Vec<Vec<u64>>> = Map.new()\nif part.len()>0{call(part)}}"
+    let out = format_source(src)?
+    assert out.contains("if part.len() > 0 {")
+    assert format_source(out)? == out
 }
