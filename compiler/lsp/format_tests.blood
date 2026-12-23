@@ -187,3 +187,24 @@ test "untitled buffers infer the manifest grammar for document and range edits" 
         assert formatting_edits(doc, .Utf16, selection, .Some("a.blood")).is_empty()
     }
 }
+
+test "format ranges separate the last declaration from a trailing empty namespace" {
+    for pair in [("", 0u32), ("namespace a\n", 1u32)] {
+        let gap = if pair.1 == 0 { "" } else { "\n" }
+        let src = "${pair.0}fn f(){1}${gap}namespace b\n"
+        let doc = OpenDoc { uri: "file:///w/a.blood", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
+        let selection = Option.Some(lsp_test_range(pair.1, 0, pair.1, 9))
+        let edits = formatting_edits(doc, .Utf16, selection, formatting_path(doc.uri))
+        assert edits.len() == 1
+        assert apply_ranged_change(src, doc.index, edits[0].range, edits[0].new_text, .Utf16)? == blood.drive_core.format_file("a.blood", src)?
+    }
+}
+
+test "named format buffers follow the Unix backslash rule" {
+    if std.path.host_flavor() is .Windows { return }
+    let src = "fn f(){1}"
+    let doc = OpenDoc { uri: "file:///w/a%5Cb.blood", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
+    for selection in [Option<Range>.None, Option.Some(lsp_test_range(0, 1, 0, 2))] {
+        assert formatting_edits(doc, .Utf16, selection, formatting_path(doc.uri)).is_empty()
+    }
+}

@@ -81,6 +81,10 @@ test "fmt emits portable patch labels or refuses ambiguous paths" {
         }
         if !(std.path.host_flavor() is .Windows) {
             let bad = "a\\b.blood"
+            for mode in [FmtMode.Write, FmtMode.Check, FmtMode.Diff, FmtMode.Explain] {
+                let (error, status) = exec_fmt(.Stdin { mode, path: .Some(bad.clone()) })
+                assert status == 2 && error.contains("backslash")
+            }
             assert fmt_paths([bad.clone()], .Check).0.contains("backslash")
             assert fmt_paths([bad.clone()], .Diff).0.contains("backslash")
             assert fmt_paths([bad.clone()], .Write).0.contains("backslash")

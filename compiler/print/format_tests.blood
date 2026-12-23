@@ -761,3 +761,75 @@ test "format breaks before a long guard and separates wrapped control headers" {
         assert format_source("fn f(){$head call(x){$body}}")?.contains("call(x) {")
     }
 }
+
+test "format ends a control header at its own brace before conditional suffixes" {
+    let src = "pub fn pick(a:bool,b:bool)->u64{if a {[1u64]} else if b {[2u64]} else {[3u64]}[0]}"
+    assert_format(src, "pub fn pick(a: bool, b: bool) -> u64 {\n  if a {\n    [1u64]\n  } else if b {\n    [2u64]\n  } else {\n    [3u64]\n  }[0]\n}")?
+    let choice = "if a {b} else if c {d} else {e}"
+    let body = "  if a {\n    b\n  } else if c {\n    d\n  } else {\n    e\n  }"
+    for suffix in ["[0]", "(1)", "?", ";", " ?? 1", " + 1", ".field", " catch {\n    _ => 1,\n  }"] {
+        let input = "fn t(){${choice}$suffix}"
+        assert_format(input, "fn t() {\n$body$suffix\n}")?
+        assert !format_document(input, false, .Explain)?.explanation.contains("body on new line")
+    }
+    for input in ["call($choice,other)", "R{x:$choice,y:other}", "match x{a=>$choice,b=>other}"] {
+        let result = format_document("fn f(){$input}", false, .Explain)?
+        assert result.text.contains("},\n") && !result.text.contains("\n    ,")
+        assert !result.explanation.contains("Final layout")
+        assert format_source(result.text)? == result.text
+    }
+    let name = std.text.repeat("s", 39)
+    let long = format_document("fn f(){if call($name,$name){x}else{y}}", false, .Explain)?
+    assert long.text.contains(")\n  {\n    x\n  } else {")
+    assert long.explanation.contains("body on new line (multiline header)")
+    assert_format("fn f(){if call(x){x}else{y}}", "fn f() {\n  if call(x) { x } else { y }\n}")?
+}
+
+test "format keeps receiver continuations aligned across comments on either side of a dot" {
+    let tail = ".has_effective_permission_for_workspace(user, workspace, action)"
+    let src = "fn f(){match x{a if b.c() // checked\n.permissions()$tail=>v}}"
+    assert_format(src, "fn f() {\n  match x {\n    a\n      if b.c() // checked\n      .permissions()\n      $tail => v,\n  }\n}")?
+    let after = "fn f(){let y=client.get(). // keep\nread().with_configuration(settings).fetch().finish()}"
+    assert_format(after, "fn f() {\n  let y = client.get(). // keep\n    read().with_configuration(settings).fetch().finish()\n}")?
+    assert !format_document(after, false, .Explain)?.explanation.contains("receiver chain wrap")
+}
+
+test "format counts expanded parents and checks the closing line of compact wrappers" {
+    let note = "// ${std.text.repeat("x", 73)}"
+    for pair in [("if c {", "} else {d()}"), ("if c {", "}"), ("[", "]"), ("R{x:", "}"), ("call({x =>", "})"), ("match x{_=>", "}")] {
+        let input = "fn f(){${pair.0}foo(a,b) $note\n${pair.1}}"
+        let result = format_document(input, false, .Explain)?
+        assert result.text.contains("foo(a, b)") && result.text.contains(note)
+        assert result.explanation.contains("allow overflow (attached comment cannot fit)")
+        assert format_source(result.text)? == result.text
+    }
+    let shorter = "// ${std.text.repeat("x", 72)}"
+    assert_format("fn f(){f(g(x)) $shorter\n}", "fn f() {\n  f(g(\n    x\n  )) $shorter\n}")?
+    let input = "fn f(){f(g(x)) $note\n}"
+    assert_format(input, "fn f() {\n  f(\n    g(x)\n  ) $note\n}")?
+    assert !format_document(input, false, .Explain)?.explanation.contains("wrap inner call")
+}
+
+test "format distinguishes contextual calls from keywords introducing grouped values" {
+    assert_format("fn f(){for x in [1,2] {}; for x in (xs) {}; errdefer [0]}",
+        "fn f() {\n  for x in [1, 2] {};\n  for x in (xs) {};\n  errdefer [0]\n}")?
+    for name in ["view", "defer", "errdefer", "is", "in"] {
+        assert_format("fn f(){let y=$name(1);let z=$name[0]}", "fn f() {\n  let y = $name(1);\n  let z = $name[0]\n}")?
+    }
+}
+
+test "format fits attached comments with the comma on the closing line" {
+    let note = "// ${std.text.repeat("x", 70)}"
+    for suffix in ["]", "next]"] {
+        for comma in [",", ""] {
+            if comma == "" && suffix != "]" { continue }
+            let src = "fn f(){[foo(a,b)$comma $note\n$suffix}"
+            let out = format_source(src)?
+            assert out.contains("    ), $note\n") && format_source(out)? == out
+            for line in out.lines() { assert line.len() <= 80 }
+            let over = format_document("fn f(){[foo(a,b)$comma ${note}x\n$suffix}", false, .Explain)?
+            assert over.text.contains("    foo(a, b), ${note}x\n")
+            assert over.explanation.contains("allow overflow (attached comment cannot fit)")
+        }
+    }
+}

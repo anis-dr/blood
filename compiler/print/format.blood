@@ -113,16 +113,20 @@ priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, in
         let closing = plan[i].closes
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
             let done = active.pop() ?? break
-            if done.kind is .Control { start } && line_start > start.to_u64() && plan[i].soft {
+            if done.kind is .Control { start } && done.end.to_u64() == i && line_start > start.to_u64()
+                && t.kind is blood.Tok.Punct { p: .LBrace } && plan[i].soft {
                 plan[i].line = true
                 if explain { decision(mut out.trace, src, t.span.lo.to_u64(), "body on new line (multiline header)") }
             }
         }
-        if !active.is_empty() && (plan[i].wrap > 0 || plan[i].method) {
+        let after_dot = i > 0 && plan[i - 1].receiver && plan[i].breaks_chain
+        if !active.is_empty() && (plan[i].wrap > 0 || plan[i].receiver || after_dot) {
             let owner = active[active.len() - 1]
-            if owner.kind is .Receiver && plan[i].method && owner.expanded {
-                plan[i].line = true
+            // A forced break on either side of a dot belongs to the
+            // entire chain, even if the preceding segment fit inline.
+            if owner.kind is .Receiver && (plan[i].receiver || after_dot) {
                 plan[i].until = owner.end
+                if plan[i].method && owner.expanded && !plan[i + 1].breaks_chain { plan[i].line = true }
             }
             if owner.kind is .Infix { level } && level == plan[i].wrap {
                 plan[i].until = owner.end

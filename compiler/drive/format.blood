@@ -11,6 +11,7 @@ priv fn exec_fmt(request: FmtRequest) -> (str, u8) needs { std.sys.Fs, std.sys.E
     match request {
         .Config => (blood.print.format_config(), 0)
         .Stdin { mode, path } => {
+            if path is .Some(file) && !blood.drive_core.format_path_supported(file) { return ("fmt: unsupported backslash in path\n", 2) }
             let raw = std.sys.Stdio.read_all_bytes(blood.print.FORMAT_MAX_BYTES) ?? return ("fmt: cannot read stdin (16 MiB limit)\n", 2)
             let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return ("fmt: stdin is not UTF-8\n", 2)
             let name = blood.drive_core.format_name(fmt_buffer_path(path), src)
@@ -68,8 +69,7 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
     // Validate every directory component before lexical normalization can
     // erase it. In particular file/.., missing/.. and file/ are not paths
     // to a directory, even when the normalized spelling names one.
-    // The checked Unix writer rejects backslashes in path components.
-    if !(flavor is .Windows) && raw.contains("\\") { return ("fmt: unsupported backslash in path\n", 2) }
+    if !blood.drive_core.format_path_supported(raw) { return ("fmt: unsupported backslash in path\n", 2) }
     if patch {
         for i in 0..raw.len() {
             if raw.byte(i) < ' ' || raw.byte(i) == 127 { return ("fmt: --diff cannot represent control characters in paths\n", 2) }

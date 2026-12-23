@@ -41,10 +41,11 @@ pub fn format_items(src: str, lo: u64, hi: u64) -> Option<(blood.TextSpan, str)>
     } else { 0u64 }
     let next = end
     while next < src.len() && (src.byte(next) == ' ' || src.byte(next) == '\t') { next += 1 }
-    let trailing = if next == src.len() { 1u64 } else if last + 1 < tree.items.len() {
-        let after = declaration_start(ts, token_at(index, tree.items[last + 1].span.lo))
-        let following = token_at(index, tree.items[last].span.hi)
-        missing_breaks(src, end, ts[following].span.lo.to_u64(), following < after || separate_items(tree.items[last], tree.items[last + 1]))
+    let following = token_at(index, tree.items[last].span.hi)
+    let trailing = if next == src.len() { 1u64 } else if ts[following].kind is blood.Tok.Keyword { k: .Namespace } {
+        missing_breaks(src, end, ts[following].span.lo.to_u64(), true)
+    } else if last + 1 < tree.items.len() {
+        missing_breaks(src, end, ts[following].span.lo.to_u64(), separate_items(tree.items[last], tree.items[last + 1]))
     } else { 0u64 }
     if trailing > 0 { end = next }
     let suffix = src.len() - end

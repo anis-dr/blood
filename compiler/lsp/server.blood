@@ -375,6 +375,7 @@ priv fn formatting_offset(doc: OpenDoc, pos: Position, enc: PositionEncoding) ->
 /// including a possible final line break. The client owns applying the edit.
 pub fn formatting_edits(doc: OpenDoc, enc: PositionEncoding, selection: Option<Range>, path: Option<str>) -> Vec<TextEdit> {
     if doc.text.len() > blood.print.FORMAT_MAX_BYTES { return [] }
+    if path is .Some(file) && !blood.drive_core.format_path_supported(file) { return [] }
     let name = blood.drive_core.format_name(path, doc.text)
     if selection is .Some(range) {
         if range.start.line == range.end.line && range.start.character > range.end.character { return [] }

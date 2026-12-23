@@ -5,6 +5,11 @@ pub fn is_manifest_name(name: str) -> bool {
     name == "package.blood" || name == "workspace.blood"
 }
 
+/// Match the checked writer's path rules for both files and named buffers.
+pub fn format_path_supported(path: str) -> bool {
+    std.path.host_flavor() is .Windows || !path.contains("\\")
+}
+
 /// Only unnamed buffers infer the grammar. A file named "-" is ordinary source.
 pub fn format_name(path: Option<str>, src: str) -> str {
     match path {
