@@ -1,0 +1,157 @@
+namespace blood.print
+
+/// Delimiter pairs supply the nesting. Only the parser can tell a block from
+/// a record, a tuple from parentheses or a comparison from type arguments.
+@derive(Copy)
+priv enum LayoutKind {
+    Plain,
+    Index,
+    Block,
+    Choice,
+    Closure,
+    Call,
+    Record,
+    Comprehension,
+    Signature,
+    Row,
+    Concurrent,
+    Arms,
+    List,
+    Tuple,
+    SingleTuple,
+    Angles,
+    Pipes,
+}
+
+/// Groups are nested half-open token intervals. A child chooses its own
+/// breaks at its actual column, even when parent and child start together.
+/// The parser emits children first, so adjacent equal-precedence operations
+/// extend one group. A change in precedence starts a new parent instead.
+@derive(Copy, Eq)
+priv enum GroupKind {
+    Delimited,
+    Header,
+    Control { start: u32 },
+    Conditional,
+    Receiver,
+    Infix { level: u8 },
+}
+
+@derive(Copy)
+priv struct LayoutGroup { priv kind: GroupKind, priv end: u32, priv inner: u32 }
+
+priv fn nest_group(
+    mut groups: Vec<LayoutGroup>,
+    mut nodes: Vec<DocToken>,
+    start: u64,
+    end: u64,
+    kind: GroupKind,
+) {
+    if start >= end {
+        return
+    }
+    // Groups with the same start open longest first. A control header
+    // can be discovered after the conditional that contains it.
+    let outer = 0u32
+    let inner = nodes[start].group
+    while inner > 0 && groups[inner.to_u64() - 1].end.to_u64() > end {
+        outer = inner
+        inner = groups[outer.to_u64() - 1].inner
+    }
+    if inner > 0 && groups[inner.to_u64() - 1].kind == kind {
+        groups[inner.to_u64() - 1].end = end.to_u32()
+        return
+    }
+    groups.push(LayoutGroup { kind, end: end.to_u32(), inner })
+    let id = groups.len().to_u32()
+    if outer == 0 {
+        nodes[start].group = id
+    } else {
+        groups[outer.to_u64() - 1].inner = id
+    }
+}
+
+/// Token indices fit in u32 under FORMAT_MAX_BYTES.
+@derive(Copy)
+priv struct DocToken {
+    priv mate: u32 = 0,
+    priv until: u32 = 0,
+    priv group: u32 = 0,
+    priv kind: LayoutKind = .Plain,
+    priv reason: BreakReason = .Fit,
+    priv wrap: u8 = 0,
+    priv paragraph: bool = false,
+    priv after_attr: bool = false,
+    priv trailing: bool = false,
+    priv wrapper: bool = false,
+    priv closes: bool = false,
+    priv value: bool = false,
+    priv space: bool = false,
+    priv gap: Gap = .Soft,
+    priv original: Whitespace = .Tight,
+    priv breaks_chain: bool = false,
+    priv comment: bool = false,
+    priv punctuation: Comma = .Keep,
+    priv pipe_close: bool = false,
+    priv clause: bool = false,
+    priv binary: bool = false,
+    priv prefix: bool = false,
+    priv field_end: bool = false,
+    priv receiver: bool = false,
+    priv method: bool = false,
+    priv guard: bool = false,
+}
+
+@inline
+priv fn group_end(nodes: [DocToken], i: u64) -> u64 {
+    let mate = nodes[i].mate.to_u64()
+    if mate > i { mate } else { i }
+}
+
+priv fn document(
+    src: str,
+    index: [TokenBlock],
+    ts: [blood.SourceToken],
+    tree: blood.Surface,
+) -> Document {
+    let groups: Vec<LayoutGroup> = []
+    let nodes = Vec.with_capacity<DocToken>(ts.len)
+    let stack: Vec<u64> = []
+    for i in 0..ts.len {
+        nodes.push(DocToken {})
+        match ts[i].kind {
+            .Punct { p: .Lt } if ts[i].angles > 0 => {
+                if i == 0
+                    || !(
+                        ts[i - 1].kind is blood.Tok.TypeHead { k: .Simd | .Buf }
+                    )
+                {
+                    nodes[i].kind = .Angles
+                }
+                stack.push(i)
+            }
+            .Punct { p: .LBrace | .LParen | .LBracket } => stack.push(i),
+            .Punct { p: .Gt } if ts[i].angles == 0 => (),
+            .Punct { p: .RBrace | .RParen | .RBracket | .Gt } => {
+                let open = stack.pop() ?? continue
+                nodes[open].mate = i.to_u32()
+                nodes[i].mate = open.to_u32()
+                nodes[i].closes = true
+            }
+            _ => (),
+        }
+    }
+    mark_types(index, ts, tree, mut nodes, mut groups)
+    mark_exprs(index, ts, tree, mut nodes, mut groups)
+    mark_items(index, ts, tree, tree.items, mut nodes, mut groups)
+    mark_items(index, ts, tree, tree.members, mut nodes, mut groups)
+    for scope in tree.scopes {
+        nodes[token_at(index, scope.span.lo)].gap = .Hard
+    }
+    let skips = mark_declarations(src, index, ts, tree, mut nodes)
+    let start = blood.lex_script_start(src)
+    let comments = attach_comments(src, ts, mut nodes, start)
+    mark_gaps(src, ts, mut nodes)
+    let sizes = measure_groups(src, ts, nodes, comments)
+    Document { nodes: nodes, groups, comments, skips, sizes, start }
+}

@@ -1,0 +1,789 @@
+namespace blood.drive
+
+test "eval-dx: fmt checks without writing, commits once and refuses invalid source" {
+    provide { std.sys.Host, std.os.Libc, NoCheckoutStageHook } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(tmp.path(), "test.blood")
+        let src = "fn f(a:u64){call(a,2)}"
+        std.sys.write_text(path, src)?
+        assert fmt_paths([path.clone()], .Check).1 == 1
+        assert std.sys.Fs.read_text(path)? == src
+        assert fmt_paths([path.clone()], .Write).1 == 0
+        assert std.sys.Fs.read_text(path)? ==
+            "fn f(a: u64) {\n    call(a, 2)\n}\n"
+        assert fmt_paths([path.clone()], .Check).1 == 0
+        assert fmt_paths([path.clone()], .Write) == ("", 0u8)
+        let invalid = "fn f() {\nx"
+        std.sys.write_text(path, invalid)?
+        assert fmt_paths([path.clone()], .Check).1 == 2
+        assert fmt_paths([path.clone()], .Write).1 == 2
+        assert std.sys.Fs.read_text(path)? == invalid
+    }
+}
+
+test "fmt traverses search-only ancestors without following links" {
+    if std.os.target() is .Windows | .Wasm {
+        return
+    }
+    provide { std.sys.Host, std.os.Libc, NoCheckoutStageHook } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("a")?
+        let file = "$dir/b/x.blood"
+        std.sys.Fs.make_dir_all("$dir/b")?
+        std.sys.Fs.symlink("b", "$dir/link")?
+        std.sys.write_text(file, "fn f(){1}")?
+        let parent = std.os.DirFd.open_dir(dir)?
+        defer std.os.DirFd.close_quiet(move parent)
+        std.os.fchmod(parent.raw_fd(), 0o311)?
+        defer {
+            std.os.fchmod(parent.raw_fd(), 0o700) ?? ()
+        }
+        assert fmt_paths([file.clone()], .Check).1 == 1
+        assert fmt_paths(["$dir/link/x.blood"], .Write).1 == 2
+        assert std.sys.Fs.read_text(file)? == "fn f(){1}"
+        assert fmt_paths([file.clone()], .Write).1 == 0
+        assert std.sys.Fs.read_text(file)? == "fn f() {\n    1\n}\n"
+        assert fmt_paths([file.clone()], .Check).1 == 0
+    }
+}
+
+test "fmt walks paths once including build sources and validates manifests without a store" {
+    provide { std.sys.Host, std.os.Libc, NoCheckoutStageHook } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let file = "$root/build/a file.blood"
+        std.os.mkdir_all("$root/build")?
+        std.os.mkdir_all("$root/target")?
+        std.sys.write_text("$root/target/skip.blood", "bad")?
+        std.sys.write_text(file, "fn f(){1}")?
+        std.sys.write_text("$root/package.blood", "Package{name:\"demo\"}")?
+        std.sys
+            .write_text(
+                "$root/workspace.blood",
+                "Workspace{members:[\"demo\"]}",
+            )?
+        let (report, status) = fmt_paths([root.clone(), file.clone()], .Check)
+        assert status == 1 && report.split("would format").len() == 4
+        let pending: Vec<str> = []
+        let seen = Set.new<str>()
+        let rules = FormatIgnores {}
+        assert fmt_path(
+            "$root/target",
+            file,
+            true,
+            mut pending,
+            mut seen,
+            mut rules,
+            .Diff,
+        ).1 == 2
+        let (patch, code) =
+            fmt_text(.Some("build/a file.blood"), "fn f(){1}", .Diff)
+        assert code == 1 && patch.contains("@@") && patch.contains("+    1")
+        assert std.sys.Fs.read_text(file)? == "fn f(){1}"
+        assert fmt_paths([root.clone()], .Write).1 == 0
+        assert fmt_paths([root.clone()], .Check).1 == 0
+        assert std.sys.Fs.read_text("$root/target/skip.blood")? == "bad"
+        let invalid = "Package { unknown: 42 }"
+        std.sys.write_text("$root/package.blood", invalid)?
+        assert fmt_paths([root.clone()], .Write).1 == 2
+        assert std.sys.Fs.read_text("$root/package.blood")? == invalid
+        assert fmt_text(.None, invalid, .Write).1 == 2
+        assert fmt_text(.None, "Workspace{members:[]}", .Write) ==
+            ("Workspace { members: [] }\n", 0u8)
+    }
+}
+
+test "fmt validates raw path components before normalizing in every mode" {
+    provide { std.sys.MemFs, std.os.Libc, NoCheckoutStageHook } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
+        let file = "$root/a.blood"
+        std.sys.write_text(file, "fn f(){1}")?
+        std.sys.Fs.make_dir_all("$root/sub")?
+        for bad in [
+            "$root/missing/..",
+            "$file/..",
+            "$file/",
+            "$file/.",
+            "$file/../a.blood",
+            "$root/missing/../a.blood",
+        ]
+        {
+            assert fmt_paths([bad.clone()], .Check).1 == 2
+            assert fmt_paths([bad.clone()], .Diff).1 == 2
+            assert fmt_paths([bad.clone()], .Write).1 == 2
+            assert std.sys.Fs.read_text(file)? == "fn f(){1}"
+        }
+        assert fmt_paths(["$root/sub/.."], .Check).1 == 1
+    }
+}
+
+test "fmt emits portable patch labels or refuses ambiguous paths" {
+    provide { std.sys.Host, std.os.Libc, NoCheckoutStageHook } {
+        for label in ["a b.blood", "\"λ\".blood", "a \"λ\".blood"] {
+            let (text, code) =
+                fmt_text(.Some(label.clone()), "fn f(){1}", .Diff)
+            assert code == 1
+                && text.starts_with("--- a/$label\t\n+++ b/$label\t\n")
+        }
+        for bad in ["a\tb.blood", "a\n--- a/f", "a\rb.blood", "a\x7fb.blood"] {
+            let (message, status) = fmt_paths([bad.clone()], .Diff)
+            assert status == 2
+                && message.contains("control characters")
+                && !message.contains("---")
+        }
+        if !(std.path.host_flavor() is .Windows) {
+            let bad = "a\\b.blood"
+            for mode in [FmtMode.Write, FmtMode.Check, FmtMode.Diff] {
+                let (error, status) =
+                    exec_fmt(.Stdin { mode, path: .Some(bad.clone()) })
+                assert status == 2 && error.contains("backslash")
+            }
+            assert fmt_paths([bad.clone()], .Check).0.contains("backslash")
+            assert fmt_paths([bad.clone()], .Diff).0.contains("backslash")
+            assert fmt_paths([bad.clone()], .Write).0.contains("backslash")
+        }
+    }
+}
+
+test "fmt stdin skips script and doc lines for dispatch but validates the complete input" {
+    let bom = std.text.from_scalar(0xfeff)
+    let header = "${bom}#!/usr/bin/env blood\r\n// generated\r\n/// docs\r\n"
+    for sample in [
+        "Package{name:\"demo\"}",
+        "Workspace{members:[]}",
+        "fn f(){Flag.Empty<u8>\nis .Empty}",
+        "fn f(){both(count\n < limit,size > (limit+1))}",
+    ]
+    {
+        let src = "$header$sample"
+        let (out, code) = fmt_text(.None, src, .Write)
+        assert code == 0 && out.starts_with(header)
+        assert fmt_text(.None, out, .Check).1 == 0
+    }
+    for sample
+        in ["Package{unknown:42}", "Workspace{members:42}", "fn f(){", ""]
+    {
+        assert fmt_text(.None, "$header$sample", .Write).1 == 2
+    }
+}
+
+test "fmt uses stored macOS names for manifests, directory aliases and hard links" {
+    if !(std.os.target() is .MacOs) {
+        return
+    }
+    provide { std.sys.Host, std.os.Libc, NoCheckoutStageHook } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let dir = "$root/Samples"
+        std.os.mkdir_all(dir)?
+        std.sys.write_text("$dir/package.blood", "Package{name:\"demo\"}")?
+        std.sys.write_text("$dir/a.blood", "fn f(){1}")?
+        let parent = std.os.DirFd.open_dir(dir)?
+        defer std.os.DirFd.close_quiet(move parent)
+        parent.link_at_bytes(b"a.blood", parent, b"hard.blood", 0)?
+        let (links, status) =
+            fmt_paths(["$dir/a.blood", "$dir/hard.blood"], .Check)
+        assert status == 1
+            && links.contains("/a.blood\n")
+            && links.contains("/hard.blood\n")
+        std.sys.Fs.symlink("a.blood", "$dir/link.blood")?
+        assert fmt_paths(["$dir/link.blood"], .Write).1 == 2
+        let alias = fmt_resolve_buffer(.File { path: "$dir/Package.blood" })
+        let unsaved = "Package{name:\"unsaved\"}"
+        assert fmt_stdin(
+            fmt_resolve_buffer(.File { path: "$dir/new/package.blood" }),
+            unsaved,
+            .Write,
+            false,
+        ).1 == 0
+        assert fmt_stdin(
+            fmt_resolve_buffer(.File { path: "$dir/package.blood" }),
+            "",
+            .Write,
+            false,
+        ).1 == 2
+        if (try std.sys.Fs.lstat("$dir/A.blood")).is_err() {
+            assert fmt_stdin(alias, unsaved, .Write, false).1 == 2
+            std.sys.write_text("$dir/A.blood", "fn g(){2}")?
+            let (report, code) =
+                fmt_paths(["$dir/A.blood", "$dir/a.blood"], .Check)
+            assert code == 1 && report.split("would format").len() == 3
+        } else {
+            assert fmt_stdin(alias, unsaved, .Write, false) ==
+                ("Package { name: \"unsaved\" }\n", 0u8)
+            let (report, code) = fmt_paths(
+                [
+                    "$root/samples/A.blood",
+                    "$dir/HARD.blood",
+                    "$dir/PACKAGE.blood",
+                    "$root/SAMPLES",
+                ],
+                .Check,
+            )
+            assert code == 1 && report.split("would format").len() == 4
+            for file in ["a.blood", "hard.blood", "package.blood"] {
+                assert report.contains("/Samples/$file\n")
+            }
+        }
+    }
+}
+
+test "fmt named stdin and LSP match existing ancestors of unsaved macOS paths" {
+    if !(std.os.target() is .MacOs) {
+        return
+    }
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/Samples")?
+        std.sys.write_text("$root/.bloodfmtignore", "Samples/\n")?
+        std.sys.Fs.symlink("Samples", "$root/link")?
+        assert fmt_resolve_buffer(.File { path: "$root/link/new.blood" }) is
+            .Refuse
+        assert fmt_resolve_buffer(.File {
+            path: "$root/missing/../link/new.blood",
+        }) is .Refuse
+        let selection = blood.lsp.Range {
+            start: blood.lsp.Position { line: 0, character: 1 },
+            end: blood.lsp.Position { line: 0, character: 2 },
+        }
+        for part in ["link", "missing"] {
+            let src = "fn f(){1}"
+            let path = "$root/$part/../a.blood"
+            assert fmt_stdin(
+                fmt_resolve_buffer(.File { path: path.clone() }),
+                src,
+                .Write,
+                false,
+            ).1 == 2
+            for uri in [
+                "file://$path",
+                "file://$root/$part/%2e%2E/a.blood",
+                "FILE://$root/$part%2F..%2Fa.blood",
+            ]
+            {
+                assert blood.lsp.uri_to_path(uri)? == "$root/a.blood"
+                let doc = lt_doc(uri.clone(), 1, src.clone())
+                assert lsp_format_edits(doc, .Utf16, .None).is_empty()
+                assert lsp_format_edits(doc, .Utf16, .Some(selection))
+                    .is_empty()
+            }
+        }
+        let insensitive = std.sys.Fs.exists("$root/samples")?
+        for dir in ["Samples", "samples"] {
+            for leaf in ["new.blood", "new/package.blood"] {
+                let path = "$root/$dir/$leaf"
+                let src = if leaf == "new.blood" {
+                    "fn f(){1}"
+                } else {
+                    "Package{name:\"demo\"}"
+                }
+                let doc = lt_doc(blood.lsp.path_to_uri(path)?, 1, src.clone())
+                let buffer = fmt_resolve_buffer(.File { path: path.clone() })
+                let ignored = dir == "Samples" || insensitive
+                assert (buffer is .Ignore) == ignored
+                let (out, code) = fmt_stdin(buffer, src, .Write, false)
+                assert code == 0 && (out == src) == ignored
+                assert lsp_format_edits(doc, .Utf16, .None).is_empty() ==
+                    ignored
+            }
+        }
+    }
+}
+
+test "fmt checks one file without writing and distinguishes a dash file from stdin" {
+    provide {
+        std.sys.MemFs,
+        std.os.Libc,
+        std.sys.SystemStdio,
+        std.sys.SystemEnv,
+        NoCheckoutStageHook,
+    } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
+        let path = "$root/-"
+        let src = "fn f(){put(Point{x:1,y:2,z:3})}"
+        std.sys.write_text(path, src)?
+        assert exec_fmt(.Config) == (blood.print.format_config(), 0u8)
+        let (report, code) =
+            exec_fmt(.Files { paths: [path.clone()], mode: .Check })
+        assert code == 1 && report.contains("would format")
+        assert std.sys.Fs.read_text(path)? == src
+        let manifest = "Package{name:\"demo\"}"
+        assert fmt_text(.None, manifest, .Write).1 == 0
+        assert fmt_text(.Some("-"), manifest, .Check).1 == 2
+        assert fmt_text(.Some("package.blood"), "Package{unknown:42}", .Check)
+            .1 ==
+            2
+        std.sys.write_text(path, "fn f(){")?
+        assert fmt_paths([path.clone()], .Check).1 == 2
+        assert std.sys.Fs.read_text(path)? == "fn f(){"
+    }
+}
+
+test "fmt named stdin matches generated layouts and accepts their fixed points" {
+    let t = std.tape.fresh(1166)
+    for eol in ["\n", "\r\n"] {
+        for family in 0..blood.print.FORMAT_FAMILIES {
+            let sample = blood.print.format_example(mut t, family, eol)
+            let path = Option.Some(sample.path.clone())
+            assert fmt_text(path, sample.input, .Write) ==
+                (sample.expected.clone(), 0u8)
+            assert fmt_text(path, sample.expected, .Check) == ("", 0u8)
+        }
+    }
+}
+
+test "fmt ignores literal ancestor paths for directories, explicit files and unsaved buffers" {
+    provide { std.sys.MemFs, std.os.Libc, NoCheckoutStageHook } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all("$root/src/cache")?
+        std.sys
+            .write_text(
+                "$root/.bloodfmtignore",
+                " # generated\r\nsrc/cache/\r\nsrc/a file.blood\r\n",
+            )?
+        std.sys.write_text("$root/src/.bloodfmtignore", "b.blood\n")?
+        std.sys.write_text("$root/src/cache/.bloodfmtignore", "../invalid")?
+        for name in ["cache/bad.blood", "a file.blood", "b.blood"] {
+            let file = "$root/src/$name"
+            std.sys.write_text(file, "fn broken(")?
+            for mode in [FmtMode.Check, FmtMode.Write] {
+                assert fmt_paths([file.clone(), root.clone()], mode) ==
+                    ("", 0u8)
+            }
+            let buffer = fmt_resolve_buffer(.File { path: file.clone() })
+            assert fmt_stdin(buffer, "fn broken(", .Write, false) ==
+                ("fn broken(", 0u8)
+            assert fmt_stdin(buffer, "fn broken(", .Diff, false) == ("", 0u8)
+            assert std.sys.Fs.read_text(file)? == "fn broken("
+        }
+        assert fmt_resolve_buffer(.File {
+            path: "$root/src/cache/new.blood",
+        }) is .Ignore
+        assert fmt_resolve_buffer(.File { path: "$root/src/cached.blood" }) is
+            .Format
+        let keep = "$root/src/cached.blood"
+        std.sys.write_text(keep, "fn keep(){1}")?
+        assert fmt_paths([root.clone()], .Check).1 == 1
+        for rule in ["../bad", "/bad", "a//b", "a/./b", "*.blood", "!file"] {
+            std.sys.write_text("$root/.bloodfmtignore", rule)?
+            assert fmt_paths([keep.clone()], .Write).1 == 2
+            assert fmt_resolve_buffer(.File { path: keep.clone() }) is .Refuse
+            assert std.sys.Fs.read_text(keep)? == "fn keep(){1}"
+        }
+    }
+}
+
+test "fmt and LSP recheck exclusions for unsaved file overlays only" {
+    provide { std.sys.MemFs, std.os.Libc } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
+        let file = "$root/package.blood"
+        let src = "Package{name:\"edited\"}"
+        let want = "Package { name: \"edited\" }\n"
+        std.sys.write_text(file, "malformed on disk")?
+        let doc = lt_doc(blood.lsp.path_to_uri(file)?, 1, src.clone())
+        let virtual_doc = lt_doc("virtual:/package.blood", 1, src.clone())
+        let unnamed = lt_doc("untitled:Untitled-1", 1, src.clone())
+        let selection = blood.lsp.Range {
+            start: blood.lsp.Position { line: 0, character: 1 },
+            end: blood.lsp.Position { line: 0, character: 2 },
+        }
+        for rule in ["package.blood", "", "*.blood", "other.blood"] {
+            std.sys.write_text("$root/.bloodfmtignore", rule)?
+            let request = fmt_resolve_buffer(.File { path: file.clone() })
+            let (out, code) = fmt_stdin(request, src, .Write, false)
+            if rule == "*.blood" {
+                assert code == 2
+            } else if rule == "package.blood" {
+                assert code == 0 && out == src
+            } else {
+                assert code == 0 && out == want
+            }
+            for range
+                in [Option<blood.lsp.Range>.None, Option.Some(selection)]
+            {
+                let edits = lsp_format_edits(doc, .Utf16, range)
+                if rule == "*.blood" || rule == "package.blood" {
+                    assert edits.is_empty()
+                } else {
+                    assert edits.len() == 1 && edits[0].new_text == want
+                }
+                assert lsp_format_edits(virtual_doc, .Utf16, range)[0]
+                    .new_text ==
+                    want
+                assert lsp_format_edits(unnamed, .Utf16, range)[0].new_text ==
+                    want
+            }
+        }
+        assert std.sys.Fs.read_text(file)? == "malformed on disk"
+    }
+}
+
+test "fmt rejects question marks even in unrelated ignore entries" {
+    provide { std.sys.MemFs, std.os.Libc, NoCheckoutStageHook } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.write_text("$root/.bloodfmtignore", "a?.blood\n")?
+        let file = "$root/ok.blood"
+        std.sys.write_text(file, "fn f(){1}")?
+        let (why, status) = fmt_paths([file], .Check)
+        assert status == 2
+            && why.contains("expected a literal relative path")
+            && why.contains(".bloodfmtignore")
+    }
+}
+
+test "fmt diff reports only the parse error in either batch order" {
+    provide { std.sys.MemFs, std.os.Libc, NoCheckoutStageHook } {
+        // Patch paths must be under cwd. Give each run a private directory there.
+        let cwd = provide { std.sys.FsSys } {
+            std.sys.cwd()?
+        }
+        let root = std.path.join(cwd, "fmt")
+        std.sys.Fs.make_dir_all(root)?
+        let file = std.path.join(root, "a.blood")
+        let bad = std.path.join(root, "bad.blood")
+        std.sys.write_text(file, "fn a(){1}")?
+        std.sys.write_text(bad, "fn bad(")?
+        let (patch, status) = fmt_paths([file.clone()], .Diff)
+        assert status == 1 && patch.contains("@@")
+        let error = fmt_paths([bad.clone()], .Diff)
+        assert error.1 == 2 && error.0.contains("bad.blood at byte")
+        assert fmt_paths([file.clone(), bad.clone()], .Diff) == error
+        assert fmt_paths([bad, file], .Diff) == error
+    }
+}
+
+@derive(Copy)
+priv enum FmtFault {
+    Denied,
+    Full,
+    RenameFull,
+    NotRenamed,
+    Renamed,
+    Close,
+    Changed,
+    Removed,
+}
+
+priv layer FmtFaultHook(path: str, fault: FmtFault): CheckoutStageHook
+    needs { std.os.Libc, std.sys.Fs }
+{
+    fn before_write(fd: std.os.Fd, bytes: [u8]) fails { std.os.Errno } {
+        if fault is .Denied {
+            fail std.os.Errno { code: std.os.EACCES }
+        }
+        if fault is .Full {
+            std.os.write_all(fd, bytes[0..1])?
+            fail std.os.Errno { code: std.os.ENOSPC }
+        }
+    }
+
+    fn before_verify(_name: str) {
+        if fault is .Changed {
+            std.sys.write_text(path, "someone else's longer edit")
+                ?? {
+                    assert false
+                }
+        }
+        if fault is .Removed {
+            std.sys.Fs.remove(path) ?? {
+                assert false
+            }
+        }
+    }
+
+    fn on_rename() -> CheckoutRenameHook {
+        match fault {
+            .RenameFull => .FailWithoutRename { code: std.os.ENOSPC },
+            .NotRenamed => .FailWithoutRename { code: std.os.EIO },
+            .Renamed => .FailAfterRename { code: std.os.EIO },
+            _ => .Run,
+        }
+    }
+
+    fn on_close_errno() -> Option<i32> {
+        if fault is .Close { .Some(std.os.EIO) } else { .None }
+    }
+}
+
+test "fmt refuses failed writes and stale targets without leaking a temporary file" {
+    if std.os.target() is .Windows | .Wasm {
+        return
+    }
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("a.blood")?
+        let src = "fn f(){1}"
+        for fault in [
+            FmtFault.Denied,
+            .Full,
+            .RenameFull,
+            .NotRenamed,
+            .Renamed,
+            .Close,
+            .Changed,
+            .Removed,
+        ]
+        {
+            std.sys.write_text(path, src)?
+            let (msg, code) = provide { FmtFaultHook(path, fault) } {
+                fmt_paths([path.clone()], .Write)
+            }
+            let why = match fault {
+                .Denied => "write/fsync failed (errno ${std.os.EACCES})",
+                .Full => "write/fsync failed (errno ${std.os.ENOSPC})",
+                .RenameFull =>
+                    "could not replace file (errno ${std.os.ENOSPC})",
+                .NotRenamed => "unchanged: could not replace file",
+                .Renamed => "despite rename error",
+                .Close => "close failed",
+                .Changed => "changed while formatting",
+                .Removed =>
+                    "could not re-verify target before replace (errno ${std.os.ENOENT})",
+            }
+            assert code == 2 && msg.contains("a.blood") && msg.contains(why)
+            let entries = std.sys.Fs.list(tmp.path())?
+            if fault is .Removed {
+                assert entries.is_empty()
+            } else {
+                assert entries.len() == 1 && entries[0].name == "a.blood"
+                let expected = match fault {
+                    .Changed => "someone else's longer edit",
+                    .Renamed | .Close => "fn f() {\n    1\n}\n",
+                    _ => src,
+                }
+                assert std.sys.Fs.read_text(path)? == expected
+            }
+        }
+    }
+}
+
+priv layer FmtDeniedRead: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(
+        _fd: std.os.Fd,
+        _at: u64,
+        _len: u64,
+        mut _into: std.bytes.Bytes,
+    ) -> u64
+        fails { std.sys.IoError }
+    {
+        fail std.sys.io(.Denied, "")
+    }..
+}
+
+priv layer FmtDeniedList: std.sys.Fs needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, dir)
+    }..
+}
+
+priv fn fmt_attempt(
+    calls: std.sync.Shared<std.sync.Mutex<u64>>,
+) -> std.sys.IoError {
+    std.sync.Shared.with_mutex<u64, ()>(
+        calls,
+        |mut n: u64| {
+            n += 1
+        },
+    )
+    std.sys.io(.Denied, "")
+}
+
+/// Count attempts, including failed opens and the seed requested before
+/// a POSIX temporary file is created. Checking final contents misses both.
+priv layer FmtReadOnly(
+    move calls: std.sync.Shared<std.sync.Mutex<u64>>,
+): std.sys.Fs
+    needs { std.sys.Fs }
+{
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd
+        fails { std.sys.IoError }
+    {
+        if !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) {
+            fail fmt_attempt(calls)
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    fn open_mode_os(
+        path: std.path.OsPath,
+        how: std.sys.OpenHow,
+        mode: u32,
+    ) -> std.os.Fd
+        fails { std.sys.IoError }
+    {
+        if !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) {
+            fail fmt_attempt(calls)
+        }
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    fn temp_seed(_leaf: str) -> (i32, u64) {
+        let _ = fmt_attempt(calls);
+        (0, 0)
+    }
+    fn allow_native_child_mutations(_dir: std.os.Fd) -> bool {
+        let _ = fmt_attempt(calls);
+        false
+    }
+    fn write(_path: str, _bytes: Vec<u8>) fails { std.sys.IoError } {
+        fail fmt_attempt(calls)
+    }
+    fn write_os(_path: std.path.OsPath, _bytes: Vec<u8>)
+        fails { std.sys.IoError }
+    {
+        fail fmt_attempt(calls)
+    }
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } {
+        fail fmt_attempt(calls)
+    }
+    fn write_at(_fd: std.os.Fd, _at: u64, _bytes: [u8]) -> u64
+        fails { std.sys.IoError }
+    {
+        fail fmt_attempt(calls)
+    }
+    fn truncate(_fd: std.os.Fd, _len: u64) fails { std.sys.IoError } {
+        fail fmt_attempt(calls)
+    }
+    fn remove(_path: str) fails { std.sys.IoError } {
+        fail fmt_attempt(calls)
+    }
+    fn rename(_from: str, _to: str) fails { std.sys.IoError } {
+        fail fmt_attempt(calls)
+    }
+    fn remove_os(_path: std.path.OsPath) fails { std.sys.IoError } {
+        fail fmt_attempt(calls)
+    }
+    fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath)
+        fails { std.sys.IoError }
+    {
+        fail fmt_attempt(calls)
+    }..
+}
+
+test "fmt check and diff attempt no writes on success, pending edits or errors" {
+    provide { std.sys.MemFs, std.os.Libc, NoCheckoutStageHook } {
+        let cwd = provide { std.sys.FsSys } {
+            std.sys.cwd()?
+        }
+        let dir = std.path.join(cwd, "sample")
+        std.sys.Fs.make_dir_all(dir)?
+        let file = std.path.join(dir, "a.blood")
+        let clean = std.path.join(dir, "clean.blood")
+        let bad = std.path.join(dir, "bad.blood")
+        std.sys.write_text(file, "fn f(){1}")?
+        std.sys.write_text(clean, "fn f() {\n    1\n}\n")?
+        std.sys.write_text(bad, "fn bad(")?
+        let calls = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex<u64>(move calls)
+        let observed = calls.share()
+        provide { FmtReadOnly(move observed) } {
+            for mode in [FmtMode.Check, .Diff, .Write] {
+                if !(mode is .Write) {
+                    assert fmt_paths([clean.clone()], mode) == ("", 0u8)
+                    assert fmt_paths([file.clone()], mode).1 == 1
+                    assert fmt_paths([bad.clone()], mode).1 == 2
+                }
+                let (why, status) = provide { FmtDeniedRead } {
+                    fmt_paths([file.clone()], mode)
+                }
+                assert status == 2
+                    && why.contains("cannot read regular file")
+                    && why.contains("a.blood")
+                let (msg, code) = provide { FmtDeniedList } {
+                    fmt_paths([dir.clone()], mode)
+                }
+                assert code == 2
+                    && msg.contains("cannot list")
+                    && msg.contains("sample")
+            }
+        }
+        assert std.sync.Shared
+            .with_mutex<u64, u64>(
+                calls,
+                |mut n: u64| -> u64 {
+                    n
+                },
+            ) == 0
+        assert std.sys.Fs.read_text(file)? == "fn f(){1}"
+        assert std.sys.Fs.list(dir)?.len() == 3
+    }
+}
+
+test "fmt refuses malformed generated files without writing or editing the live buffer" {
+    provide { std.sys.MemFs, std.os.Libc, NoCheckoutStageHook } {
+        let cwd = provide { std.sys.FsSys } {
+            std.sys.cwd()?
+        }
+        std.sys.Fs.make_dir_all(cwd)?
+        let t = std.tape.fresh(1166)
+        let calls = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex<u64>(move calls)
+        let selection = blood.lsp.Range {
+            start: blood.lsp.Position { line: 0, character: 1 },
+            end: blood.lsp.Position { line: 0, character: 2 },
+        }
+        let refused: Vec<(str, str)> = []
+        for family in 0..blood.print.FORMAT_FAMILIES {
+            let eol = if t.bool() { "\n" } else { "\r\n" }
+            let sample = blood.print.format_example(mut t, family, eol)
+            let prefix = sample.incomplete()
+            for broken
+                in [prefix.clone(), "$prefix\"unterminated", "$prefix)"]
+            {
+                refused.push((sample.path.clone(), broken.clone()))
+            }
+        }
+        let accepted = 0u64
+        for family in 0..blood.print.FORMAT_FUZZ_FAMILIES {
+            for _ in 0..8 {
+                let (src, expected) =
+                    blood.print.format_fuzz_input(mut t, family)
+                if (try blood.print.format_document(src, .File)).is_err() {
+                    assert !(expected is .Some(true))
+                    refused.push(("a.blood", src))
+                } else {
+                    assert !(expected is .Some(false))
+                    accepted += 1
+                }
+            }
+        }
+        assert accepted > 0 && accepted < 8 * blood.print.FORMAT_FUZZ_FAMILIES
+        for (name, broken) in refused {
+            let path = std.path.join(cwd, name)
+            std.sys.write_text(path, broken)?
+            let doc = lt_doc(blood.lsp.path_to_uri(path)?, 1, broken.clone())
+            let observed = calls.share()
+            provide { FmtReadOnly(move observed) } {
+                let buffer = fmt_resolve_buffer(.File { path: path.clone() })
+                for mode in [FmtMode.Write, .Check, .Diff] {
+                    let (error, code) = fmt_paths([path.clone()], mode)
+                    assert code == 2
+                        && error.contains(name)
+                        && !error.contains("--- a/")
+                    assert fmt_stdin(buffer, broken, mode, false).1 == 2
+                }
+                assert lsp_format_edits(doc, .Utf16, .None).is_empty()
+                assert lsp_format_edits(doc, .Utf16, .Some(selection))
+                    .is_empty()
+            }
+            assert std.sys.Fs.read_text(path)? == broken
+        }
+        assert std.sync.Shared
+            .with_mutex<u64, u64>(
+                calls,
+                |mut n: u64| -> u64 {
+                    n
+                },
+            ) == 0
+    }
+}

@@ -1,0 +1,233 @@
+namespace blood.print
+
+@derive(Copy)
+priv enum GroupLayout {
+    Empty,
+    Inline,
+    Wrapper,
+    Packed,
+    Expanded,
+}
+
+/// Measure the flat alternative before changing punctuation or breaks.
+priv fn layout_group(
+    ts: [blood.SourceToken],
+    doc: Document,
+    mut cur: LayoutCursor,
+) -> GroupLayout {
+    let open = cur.at
+    let reason = cur.plan[open].reason
+    let close = doc.nodes[open].mate.to_u64()
+    if close == open + 1 {
+        return .Empty
+    }
+    let trailing = doc.nodes[close - 1].trailing
+    let wrapper = doc.nodes[open].wrapper && reason is .Fit | .Child
+    if can_inline(ts, doc, cur) {
+        if trailing {
+            cur.plan[close - 1].comma = .Omit
+        }
+        return .Inline
+    }
+    if doc.nodes[open].kind is .List
+        && reason is .Fit
+        && pack_rows(ts, doc, mut cur)
+    {
+        return .Packed
+    }
+    // A sole delimited argument can share both lines with its caller.
+    // Keep separators, leading comments and control flow outside this case.
+    if wrapper && !doc.nodes[open + 1].comment {
+        let last = if trailing { close - 2 } else { close - 1 }
+        while last > open && ts[last].kind is blood.Tok.Punct { p: .Question } {
+            last -= 1
+        }
+        let inner = doc.nodes[last].mate.to_u64()
+        if inner > open
+            && inner + 1 < last
+            && doc.nodes[inner].kind is
+            .Call
+            | .Record
+            | .List
+            | .Tuple
+            | .SingleTuple
+            | .Index
+            | .Closure
+        {
+            let at = open + 1
+            while at < inner
+                && !doc.nodes[at].comment
+                && cur.plan[at].reason is .Fit
+            {
+                at = group_end(doc.nodes, at) + 1
+            }
+            if at == inner
+                && !doc.nodes[inner].comment
+                && fit_wrapper(ts, doc, mut cur, inner)
+            {
+                if trailing {
+                    cur.plan[close - 1].comma = .Omit
+                }
+                return .Wrapper
+            }
+        }
+    }
+    let closure = doc.nodes[open].kind is .Closure
+    let pipes = doc.nodes[open].kind is .Pipes
+    if closure {
+        layout_binders(ts, doc, mut cur, close)
+    }
+    if !pipes && !closure {
+        cur.plan[open + 1].line = true
+    }
+    // Trailing pipes require the first binder on the opening line.
+    // Close a multiline signature at base before its block body.
+    if !pipes || ts[close + 1].kind is blood.Tok.Punct { p: .Arrow | .LBrace } {
+        cur.plan[close].line = true
+    }
+    if doc.nodes[open].kind is .Pipes && trailing {
+        cur.plan[close - 1].comma = .Omit
+    }
+    let i = open + 1
+    let separators = false
+    let implicit = false
+    while i < close {
+        if doc.nodes[i].after_attr {
+            cur.plan[i].line = true
+        }
+        if ts[i].separator {
+            implicit = true
+        }
+        let at = group_end(doc.nodes, i)
+        let t = ts[at]
+        if t.kind is blood.Tok.Punct { p: .Comma }
+            && !(doc.nodes[open].kind is .Closure | .Block)
+            && (at + 1 < close || !(doc.nodes[open].kind is .Pipes))
+        {
+            cur.plan[at + 1].line = true
+            if at + 1 < close {
+                separators = true
+            }
+        }
+        if doc.nodes[open].kind is .Block | .Choice | .Closure
+            && t.kind is blood.Tok.Punct { p: .Semi }
+        {
+            cur.plan[at + 1].line = true
+        }
+        if doc.nodes[open].kind is .Comprehension
+            && (t.kind is blood.Tok.Keyword { k: .For | .If })
+        {
+            cur.plan[at].line = true
+        }
+        if doc.nodes[open].kind is .Record | .Arms
+            && doc.nodes[at].field_end
+            && !(ts[at + 1].kind is blood.Tok.Punct { p: .Comma })
+        {
+            cur.plan[at].comma = .Append
+            cur.plan[at + 1].line = true
+        }
+        i = at + 1
+    }
+    // The trailing comma itself never counts as a separator. Preserve
+    // newline-separated lists, notably apply(a followed by -1).
+    if comma_list(doc.nodes[open].kind) {
+        let want = separators || (!implicit && !(doc.nodes[open].kind is .Call))
+        if trailing && !want {
+            cur.plan[close - 1].comma = .Omit
+        }
+        if want && !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) {
+            cur.plan[close - 1].comma = .Append
+        }
+    }
+    .Expanded
+}
+
+/// Only a list that starts beside the brace needs a hanging indent.
+/// A header on its own line already has the closure's body indent.
+priv fn layout_binders(
+    ts: [blood.SourceToken],
+    doc: Document,
+    mut cur: LayoutCursor,
+    close: u64,
+) {
+    let open = cur.at
+    let arrow = open + 1
+    let split = false
+    while arrow < close
+        && !(ts[arrow].kind is blood.Tok.Punct { p: .FatArrow })
+    {
+        if doc.nodes[arrow].gap is .Hard {
+            split = true
+        }
+        arrow = group_end(doc.nodes, arrow) + 1
+    }
+    if arrow == close {
+        return
+    }
+    cur.plan[arrow + 1].line = true
+    if !split && fits(cur.column, doc.sizes[arrow].flat - cur.prefix) {
+        return
+    }
+    let at = open + 1
+    while at < arrow {
+        let start = at
+        while at < arrow && !(ts[at].kind is blood.Tok.Punct { p: .Comma }) {
+            at = group_end(doc.nodes, at) + 1
+        }
+        if start != open + 1
+            || !fits(cur.column, doc.sizes[at].flat - cur.prefix)
+        {
+            cur.plan[start].line = true
+        }
+        if !cur.plan[open + 1].line {
+            cur.plan[start].until = (arrow + 1).to_u32()
+        }
+        at += 1
+    }
+}
+
+/// A row is a run of complete atoms. Validate the entire list before
+/// choosing any breaks so a later complex element cannot leave a partial row.
+priv fn pack_rows(
+    ts: [blood.SourceToken],
+    doc: Document,
+    mut cur: LayoutCursor,
+) -> bool {
+    let open = cur.at
+    let close = group_end(doc.nodes, open)
+    let i = open + 1
+    while i < close {
+        let start = i
+        if ts[i].kind is blood.Tok.Punct { p: .Minus }
+            && i + 1 < close
+            && ts[i + 1].kind is .Number
+        {
+            i += 1
+        }
+        if !(ts[i].kind is .Number | .Word | .Quoted | .Char | .Bytes | .CStr) {
+            return false
+        }
+        if row_item_width(doc, start, i) > STYLE.row_item_columns {
+            return false
+        }
+        if i + 1 < close && !(ts[i + 1].kind is blood.Tok.Punct { p: .Comma }) {
+            return false
+        }
+        i += 2
+    }
+    let used = 0u64
+    i = open + 1
+    while i < close {
+        let last =
+            if ts[i].kind is blood.Tok.Punct { p: .Minus } { i + 1 } else { i }
+        if start_row(doc, cur, mut used, i, last) {
+            cur.plan[i].line = true
+        }
+        i = last + 2
+    }
+    if !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) {
+        cur.plan[close - 1].comma = .Append
+    }
+    cur.plan[close].line = true
+    true
+}

@@ -484,6 +484,18 @@ pub fn std.sys.pal_watch_darwin_canonical(path: str) -> Option<str> needs { std.
     } catch {
         std.os.Errno { .. } => return .None,
     }
+    defer darwin_close_fd(fd)
+    darwin_fd_path(fd)
+}
+
+/// Resolve an already open file or directory to the name stored on macOS.
+/// Only descriptors backed by the host filesystem can be queried.
+pub fn std.sys.Fs.darwin_path(fd: std.os.Fd) -> Option<str> needs { std.sys.Fs } {
+    if !(std.os.target() is .MacOs) || std.sys.Fs.native_fd(fd) is .None { return .None }
+    darwin_fd_path(fd.borrow().raw_fd())
+}
+
+priv fn darwin_fd_path(fd: i32) -> Option<str> {
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(PAL_DARWIN_PATH_MAX)
     buf.resize(PAL_DARWIN_PATH_MAX, 0u8)
     let ptr: u64 = pal_watch_u8_slice_ptr(buf.slice_mut(0u64, PAL_DARWIN_PATH_MAX))
@@ -492,7 +504,6 @@ pub fn std.sys.pal_watch_darwin_canonical(path: str) -> Option<str> needs { std.
     } catch {
         std.os.Errno { code } => code,
     }
-    darwin_close_fd(fd)
     if code != 0i32 { return .None }
     let raw: [u8] = buf.view_of()
     let len: u64 = 0u64

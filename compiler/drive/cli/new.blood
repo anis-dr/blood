@@ -5,6 +5,7 @@ namespace blood.drive;
 
 /// Structured refusal for `blood new`, rendered identically for human and `--json` output.
 pub enum NewError {
+    InvalidTemplate { name: str }
     BadPath { path: str, why: str }
     ReservedName { segment: str, stem: str }
     BadPackageName { raw: str, why: str }
@@ -1023,6 +1024,14 @@ priv fn new_prepare_target(flavor: std.path.PathFlavor, path: str, explicit_name
             ("AGENTS.md", new_agents_md()),
         ]
     }
+    // Package names affect wrapping. Use the same grammar and layout as
+    // fmt before publishing any of the generated files.
+    for i in 0..entries.len() {
+        let name = entries[i].0
+        if !name.ends_with(".blood") { continue }
+        let text = blood.drive_core.format_file(name, entries[i].1) ?? fail NewError.InvalidTemplate { name: name.clone() }
+        entries[i].1 = move text
+    }
     (pkg, entries)
 }
 
@@ -1127,7 +1136,7 @@ priv fn scaffold_package_posix(flavor: std.path.PathFlavor, path: str, explicit_
 
 priv fn new_error_exit(err: NewError) -> blood.diag.ExitCode {
     match err {
-        NewError.Io { .. } => blood.diag.ExitCode.Failed
+        NewError.Io { .. } | NewError.InvalidTemplate => blood.diag.ExitCode.Failed
         NewError.BadPath { .. } | NewError.ReservedName { .. } | NewError.BadPackageName { .. } | NewError.AlreadyExists { .. } | NewError.NotADir { .. } => blood.diag.ExitCode.Usage
     }
 }
@@ -1138,6 +1147,7 @@ priv fn new_error_exit_code(err: NewError) -> u8 {
 
 priv fn new_error_parts(err: NewError) -> (str, str) {
     match err {
+        NewError.InvalidTemplate { name } => ("invalid_template", "could not format generated '$name'")
         NewError.BadPath { path, why } => ("bad_path", "invalid target path '$path': $why")
         NewError.ReservedName { segment, stem } => ("reserved_name", "'$segment' uses Windows reserved device name '$stem'; pick another name or pass --name PKG")
         NewError.BadPackageName { raw, why } => ("bad_package_name", "invalid Blood package name '$raw': $why (pass --name PKG to choose a valid identifier)")

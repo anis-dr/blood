@@ -132,17 +132,18 @@ No stutter (`csv.parse`), `Owner.Companion`, `Error`/`Owner.Error`/`FooError`, `
 
 ## The CLI
 
-`blood --help` / `--help-all` / `blood VERB -h`. Piped output is compact. `check`, `test` (without `--update`), and `build` preserve files byte-for-byte. Non-test files run sibling `*_tests.blood` + 1-hop callers (widening if none match and none were refused). By default, a bare name picking `>500` tests, or widening by `>500`, needs `--all-reaching` (or `BLOOD_TEST_ALL_REACHING=1`). Outside `--list`, cache hits can lift the cap.
+`blood --help`, `--help-all`, `blood VERB -h`. Pipes use compact output. `check`, `build` and `test` without `--update` preserve files. Non-test files select sibling `*_tests.blood` and direct callers, widening if none match and none refuse. Bare names selecting or adding >500 tests need `--all-reaching` or `BLOOD_TEST_ALL_REACHING=1`. Cache hits can lift this cap outside `--list`.
 
 | Question | Command (`blood [--db DIR] [--store-branch NAME] ...`) |
 |---|---|
-| Start, learn, inspect | `new [PATH] [--name PKG] [--lib \| --workspace]` / `guide [topic\|list]` / `show [--sig \| --docs \| --callers \| --expanded] SYM...` |
-| Bind the checkout | `load DIR` (a plain load checks the whole checkout) |
+| Start | `new [PATH] [--name PKG] [--lib \| --workspace]` / `guide [topic\|list]` / `show [--sig \| --docs \| --callers \| --expanded] SYM...` |
+| Bind and check | `load DIR` |
+| Format (4 spaces, soft 80) | `fmt [--check \| --diff] PATH...` / `fmt [--stdin-filepath PATH] -` / `fmt --fragment -` / `fmt --print-config` |
 | Types, ownership and lints | `check [PATH\|SYM...]` / `lint [--fix [--dry-run]] [--dead [--entry NAME]...] [NAME\|FILE...]` / `rewrite --pass NAME` |
-| Signatures and structure | `map [PATH\|GLOB...] [--sig] [--docs] [--all] [--deps] [--outline] [--kind fn\|type\|trait\|impl\|test]` |
+| Structure | `map [PATH\|GLOB...] [--sig] [--docs] [--all] [--deps] [--outline] [--kind fn\|type\|trait\|impl\|test]` |
 | Tests | `test [TARGET...] [-k TEXT] [--all-reaching] [--list] [--dev \| --release] [--guard[=underflow]] [--seed N \| --seeds N\|START:COUNT \| --fuzz N\|Ns \| --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm\|native] [--trace] [--timeout SEC\|TEST=SEC]... [--show-output] [--update] [--slowest N]` |
 | Build and measure | `build [ENTRY] [-o OUT] [--dev] [--emit exe\|dylib\|cdylib\|staticlib\|ir] [--target TRIPLE]` / `build --std-store DIR` / `run [--dev \| --release] [--symbols] [--target TRIPLE] [ENTRY \| FILE.blood] [-- ARGS...]` / `bench [-k SUBSTR] [--compare REF]` / `profile ENTRY [--alloc] [--heap-live] [--compare TAG\|PATH]` |
-| Packages, cache and toolchains | `pkg add\|remove\|update\|lock\|fetch\|why\|info` / `cache prune [--max-gb N] [--dry-run]` / `toolchain install <ver>\|list\|default <ver>\|use <ver>` / `update [--check] [--offline]` / `daemon start\|stop\|status\|serve [--stdio]` / `lsp` |
+| Manage | `pkg add\|remove\|update\|lock\|fetch\|why\|info` / `cache prune [--max-gb N] [--dry-run]` / `toolchain install <ver>\|list\|default <ver>\|use <ver>` / `update [--check] [--offline]` / `daemon start\|stop\|status\|serve [--stdio]` / `lsp` |
 
 Global flags: `--db`, `--store-branch` (not `test`), `--json`, `--color`, `--no-color`, `--format=tty|compact|json`, `--frozen`, `--self-profile[-json]`, `--self-profile-trace`, `--all-errors`. `BLOOD_DAEMON=1` opts into resident daemon (`check`/`build`).
 

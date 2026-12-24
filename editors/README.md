@@ -41,7 +41,7 @@ diff -ru editors/tree-sitter/queries/ editors/zed/languages/blood/ --exclude=con
 
 ## TextMate / VS Code
 
-`editors/textmate/` is a standalone VS Code extension providing `source.blood` highlighting (`blood.tmLanguage.json`) and bracket/comment rules (`language-configuration.json`). It also works in Cursor, Windsurf, VSCodium, and any TextMate-compatible highlighter (such as Shiki).
+`editors/textmate/` is a standalone VS Code extension providing `source.blood` highlighting (`blood.tmLanguage.json`) and bracket/comment rules (`language-configuration.json`). Its Format Document provider runs `blood fmt --stdin-filepath PATH -` on unsaved text from a file and `blood fmt -` on untitled buffers. It also works in Cursor, Windsurf, VSCodium, and any TextMate-compatible highlighter (such as Shiki).
 
 See [editors/textmate/README.md](./textmate/README.md) for local symlink and `.vsix` packaging instructions (`bunx @vscode/vsce package`).
 
@@ -51,7 +51,7 @@ See [editors/textmate/README.md](./textmate/README.md) for local symlink and `.v
 
 ## Zed
 
-`editors/zed/extension.toml` points `[grammars.blood]` at `https://github.com/anomalyco/tree-sitter-blood`, which holds the generated `src/parser.c` at its repository root. Language server configuration (`blood lsp`) is planned for a follow-up release; this extension provides syntax highlighting and language configuration only.
+`editors/zed/extension.toml` points `[grammars.blood]` at `https://github.com/anomalyco/tree-sitter-blood`, which holds the generated `src/parser.c` at its repository root. For formatting, merge [the Blood settings](./zed/settings.json) into your Zed settings and put the new `blood` binary on PATH. **Format Document** passes the buffer on stdin and its path via `--stdin-filepath {buffer_path}`. Zed supplies `Untitled` for an unnamed buffer, so the formatter infers the grammar. These settings also work with format on save.
 
 ### SHA-pinning flow
 
@@ -65,6 +65,14 @@ To test locally in Zed:
 1. Regenerate `src/parser.c` locally with `npx tree-sitter generate` and commit it in a local clone of `tree-sitter-blood` (or a scratch git repository containing `editors/tree-sitter/`).
 2. Temporarily set `repository` in `editors/zed/extension.toml` to that local repository's `file://` URL and `rev` to the commit containing `src/parser.c`.
 3. In Zed, run **zed: install dev extension** and select `editors/zed/`.
+
+## Helix
+
+Merge [languages.toml](./helix/languages.toml) into your Helix language configuration
+and put a compiler with `blood lsp` on PATH. Run `hx --health blood` to check discovery.
+Use `:format` for the whole buffer.
+Blood also advertises range formatting over LSP. The server reads `.bloodfmtignore`
+for named files on each formatting request.
 
 ## Neovim
 

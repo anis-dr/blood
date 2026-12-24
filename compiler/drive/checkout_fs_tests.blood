@@ -515,6 +515,8 @@ priv layer StageHookStore(): StageHookGate {
 }
 
 priv layer TestCheckoutStageHook: CheckoutStageHook needs { StageHookGate, std.sys.Fs } {
+    fn before_write(_fd: std.os.Fd, _bytes: [u8]) fails { std.os.Errno } {}
+
     fn before_verify(tmp_name: str) {
         if StageHookGate.take_tmp_swap(tmp_name) is .Some(swap) {
             let alt = "${swap.full}.sub"

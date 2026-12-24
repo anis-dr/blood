@@ -214,6 +214,14 @@ priv fn unix_dir_pin_flags() -> i32 {
     }
 }
 
+/// Pin a child directory for traversal without requiring read access.
+/// The last component cannot be a symlink. Use a readable descriptor to list or sync it.
+pub fn std.os.DirFd.open_search_at_nofollow(dir: std.os.DirFd, rel: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = unix_dir_pin_flags() | std.os.o_nofollow()
+    let child = dir.open_at_bytes(rel, flags, 0u32)?
+    std.os.DirFd.from_raw(std.os.into_raw(move child))
+}
+
 /// Verifies `st` is a real directory owned by `my_euid` with no group/other permission bits.
 priv fn unix_owned_private_dir(st: std.sys.CStat, my_euid: u32) -> bool {
     let m: u16 = std.sys.stat_mode(st)

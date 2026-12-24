@@ -1,0 +1,80 @@
+namespace blood.drive_core
+
+/// A manifest has one data expression, so any format range owns that root.
+pub fn is_manifest_name(name: str) -> bool {
+    name == "package.blood" || name == "workspace.blood"
+}
+
+/// Match the checked writer's path rules for both files and named buffers.
+pub fn format_path_supported(path: str) -> bool {
+    std.path.host_flavor() is .Windows || !path.contains("\\")
+}
+
+/// Only a real file may consult the filesystem. A virtual URI still names
+/// a grammar, while an untitled buffer must infer one from its text.
+pub enum FormatBuffer {
+    Untitled,
+    File { path: str },
+    Virtual { uri: str },
+}
+
+/// Validate the spelling before reading any buffer or consulting ignore files.
+pub fn FormatBuffer.supported(buffer: FormatBuffer) -> bool {
+    match buffer {
+        .Untitled => true,
+        .File { path } | .Virtual { uri: path } => format_path_supported(path),
+    }
+}
+
+pub fn FormatBuffer.path(buffer: FormatBuffer) -> Option<str> {
+    match buffer {
+        .Untitled => .None,
+        .File { path } | .Virtual { uri: path } => .Some(path.clone()),
+    }
+}
+
+/// Only unnamed buffers infer the grammar. A file named "-" is ordinary source.
+pub fn format_name(path: Option<str>, src: str) -> str {
+    match path {
+        .Some(file) => std.path.file_name(file) ?? "",
+        .None => match blood.lex_first_word(src) {
+            "Package" => "package.blood",
+            "Workspace" => "workspace.blood",
+            _ => "",
+        },
+    }
+}
+
+pub fn format_file(path: str, src: str) -> str fails { blood.Rejected } {
+    format_input(std.path.file_name(path) ?? "", src)?
+}
+
+pub fn format_input(name: str, src: str) -> str fails { blood.Rejected } {
+    if src.len() > blood.print.FORMAT_MAX_BYTES {
+        fail blood.parse_gap(0, "source exceeds format byte limit")
+    }
+    let data = is_manifest_name(name)
+    let workspace = name == "workspace.blood"
+    if data {
+        validate_manifest(src, workspace)?
+    }
+    let result =
+        blood.print.format_document(src, if data { .Manifest } else { .File })?
+    if data && result != src {
+        validate_manifest(result, workspace)?
+    }
+    result
+}
+
+priv fn validate_manifest(src: str, workspace: bool) fails { blood.Rejected } {
+    try {
+        if workspace {
+            let _ = pkg_workspace_decode(src)?
+        } else {
+            let _ = pkg_decode(src)?
+        }
+    } catch {
+        blood.Rejected { diags } => fail blood.Rejected { diags },
+        err => fail blood.parse_gap(0, pkg_error_at(src, err)),
+    }
+}

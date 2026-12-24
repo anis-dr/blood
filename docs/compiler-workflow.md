@@ -11,7 +11,7 @@ Work in a Git worktree with its own store, and record its files once:
 blood load --stage-only .
 ```
 
-- `--stage-only` skips checking, so it's quick. `blood load .` checks the whole workspace.
+- `--stage-only` skips checks. `blood load .` checks the whole workspace.
 - The store is in `.blood/`; `--db DIR` puts it somewhere else. Keep it between runs: a warm store is
   what makes the next check fast.
 - In this repository, Blood uses the `std/` you're editing, not the copy that ships with your compiler.
@@ -27,9 +27,8 @@ blood load --stage-only .
    blood test -k 'name' path/to/file_tests.blood
    ```
 
-2. Run `blood check PATH` and `blood lint PATH` on what you changed. `blood lint --fix --dry-run`
-   shows the fixes it can make for you, and `tools/lint-ratchet.sh` compares findings with a base
-   commit.
+2. Run `blood check PATH` and `blood lint PATH` on changed files. Preview fixes with
+   `blood lint --fix --dry-run`. Compare findings with a base commit using `tools/lint-ratchet.sh`.
 3. If you touched the driver, code generation, linking or the runtime, build the compiler and try it:
 
    ```sh
@@ -69,8 +68,8 @@ blood load --stage-only .
   `--engine`. When it fails again, fix the bug and keep the token in a regression test
   (`std.tape.decode_token` and `std.Tape.replaying_strict`). When it passes, the test depends on
   thread timing or on something outside it. Find that; don't add a retry or a sleep.
-- `--failed` reruns the last failures, `--last` prints the last report, and `--slowest N` lists the
-  slowest tests.
+- `--failed` reruns failures. `--last` prints the report. `--slowest N` lists slow tests.
+- [Test the formatter](formatter.md#checking-the-source-formatter)
 
 ## Build options
 

@@ -1,0 +1,529 @@
+namespace blood.lsp
+
+priv fn request_edits(mut s: Server) -> Vec<TextEdit> fails { std.json.Bad } {
+    let req =
+        r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///w/a.blood"},"options":{"tabSize":2,"insertSpaces":false,"trimTrailingWhitespace":true}}}"#
+    let replies = lsp_fold_step(mut s, req)
+    assert replies.len() == 1
+    let response = std.json.decode<RpcResponse>(replies[0])?
+    assert response.error is .None
+    std.json.decode<Vec<TextEdit>>(response.result)?
+}
+
+test "lsp formatting uses unsaved text and the original UTF-16 or UTF-8 range" {
+    let uri = "file:///w/a.blood"
+    for enc in ["utf-16", "utf-8"] {
+        let s = Server.new("0.0.19")
+        let init = lsp_fold_step(
+            mut s,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"$enc\"]}}}}",
+        )
+        assert init[0].contains("\"documentFormattingProvider\":true")
+        assert request_edits(mut s)?.is_empty()
+        let _ = lsp_fold_step(mut s, lsp_fold_open(uri, 1, "fn f() {}\n"))
+        assert request_edits(mut s)?.is_empty()
+        let src = "fn f(){\r\ncall(1,2)\r\n } // 🩸"
+        let _ = lsp_fold_step(mut s, lsp_fold_change_full(uri, 2, src))
+        let edits = request_edits(mut s)?
+        assert edits.len() == 1
+        assert edits[0].new_text ==
+            blood.drive_core.format_file("a.blood", src)?
+        assert edits[0].new_text == "fn f() {\r\n    call(1, 2)\r\n} // 🩸\r\n"
+        assert edits[0].range.start == Position { line: 0, character: 0 }
+        assert edits[0].range.end ==
+            Position {
+                line: 2,
+                character: if enc == "utf-16" { 8 } else { 10 },
+            }
+        assert s.docs.get_text_cloned(uri) == .Some(src)
+        let _ = lsp_fold_step(mut s, lsp_fold_change_full(uri, 3, "fn f() {"))
+        assert request_edits(mut s)?.is_empty()
+    }
+}
+
+test "range formatting edits only the selected declaration and handles empty item arenas" {
+    let uri = "file:///w/a.blood"
+    let s = Server.new("0.0.19")
+    let _ = lsp_fold_step(
+        mut s,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#,
+    )
+    let _ = lsp_fold_step(mut s, lsp_fold_open(uri, 1, "   "))
+    let request =
+        r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":"file:///w/a.blood"},"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"options":{"tabSize":2,"insertSpaces":true}}}"#
+    let version = 2i64
+    for src in ["   ", "// hello   ", "namespace foo"] {
+        let _ = lsp_fold_step(mut s, lsp_fold_change_full(uri, version, src))
+        let response =
+            std.json.decode<RpcResponse>(lsp_fold_step(mut s, request)[0])?
+        assert response.error is .None && response.result == "[]"
+        version += 1
+    }
+    let src = "fn a(){1}\r\nfn b(){2}"
+    let _ = lsp_fold_step(mut s, lsp_fold_change_full(uri, version, src))
+    let reply = std.json.decode<RpcResponse>(lsp_fold_step(mut s, request)[0])?
+    let edits = std.json.decode<Vec<TextEdit>>(reply.result)?
+    assert edits.len() == 1 && edits[0].new_text == "fn a() {\r\n    1\r\n}\r\n"
+    assert edits[0].range.end == Position { line: 0, character: 9 }
+    assert s.docs.get_text_cloned(uri) == .Some(src)
+}
+
+test "format ranges own indentation and separate glued neighbors without consuming comments" {
+    for enc in [PositionEncoding.Utf8, PositionEncoding.Utf16] {
+        for sample in [
+            ("a.blood", "    fn a(){1}", 5u64, "fn a() {\n    1\n}\n"),
+            (
+                "a.blood",
+                "fn a(){1}fn b(){2}",
+                10u64,
+                "fn a(){1}\n\nfn b() {\n    2\n}\n",
+            ),
+            (
+                "a.blood",
+                "fn a(){1}fn b(){2}",
+                1u64,
+                "fn a() {\n    1\n}\n\nfn b(){2}",
+            ),
+            (
+                "a.blood",
+                "// 🩸\r\n  fn a(){1} // keep\r\nfn b(){2}",
+                12u64,
+                "// 🩸\r\nfn a() {\r\n    1\r\n} // keep\r\nfn b(){2}",
+            ),
+            (
+                "package.blood",
+                "Package{name:\"app\"}",
+                3u64,
+                "Package { name: \"app\" }\n",
+            ),
+            (
+                "workspace.blood",
+                "Workspace{members:[]}",
+                2u64,
+                "Workspace { members: [] }\n",
+            ),
+        ]
+        {
+            let src = sample.1
+            let doc = OpenDoc {
+                uri: "file:///w/${sample.0}",
+                language_id: "blood",
+                version: 1,
+                text: src.clone(),
+                index: LineIndex.build(src),
+            }
+            let start = doc.index.offset_to_position(src, sample.2, enc)
+            let end = doc.index.offset_to_position(src, sample.2 + 1, enc)
+            let edits = formatting_edits(doc, enc, .Some(Range { start, end }))
+            assert edits.len() == 1
+            let edit = edits[0]
+            assert apply_ranged_change(
+                src,
+                doc.index,
+                edit.range,
+                edit.new_text,
+                enc,
+            )? == sample.3
+        }
+    }
+}
+
+test "range formatting verifies comma edits against the entire unsaved file" {
+    let uri = "file:///w/a.blood"
+    let enc = PositionEncoding.Utf16
+    let selection = Range {
+        start: Position { line: 2, character: 1 },
+        end: Position { line: 2, character: 4 },
+    }
+    let prefix = "fn a(){choose(1,2)}\r\n/// 🩸\r\n"
+    let suffix = " // keep\r\nfn c(){3}"
+    let src = "${prefix}fn b(){run(a,b,);R{a:1,b:2,c:3}}$suffix"
+    let doc = OpenDoc {
+        uri: uri.clone(),
+        language_id: "blood",
+        version: 1,
+        text: src.clone(),
+        index: LineIndex.build(src),
+    }
+    let edits = formatting_edits(doc, enc, .Some(selection))
+    assert edits.len() == 1
+    let edit = edits[0]
+    let after =
+        apply_ranged_change(src, doc.index, edit.range, edit.new_text, enc)?
+    assert after ==
+        "fn a(){choose(1,2)}\r\n\r\n/// 🩸\r\nfn b() {\r\n    run(a, b);\r\n    R { a: 1, b: 2, c: 3 }\r\n}$suffix"
+    for text in [after.clone(), "$src\nfn broken("] {
+        let other = OpenDoc {
+            uri: uri.clone(),
+            language_id: "blood",
+            version: 2,
+            text: text.clone(),
+            index: LineIndex.build(text),
+        }
+        assert formatting_edits(other, enc, .Some(selection)).is_empty()
+    }
+}
+
+test "whole and range formatting respect parser decisions in unsaved expressions" {
+    let enc = PositionEncoding.Utf16
+    let selection = Range {
+        start: Position { line: 0, character: 1 },
+        end: Position { line: 0, character: 3 },
+    }
+    let name = std.text.repeat("v", 70)
+    for expr in [
+        "both(count\n < limit,size > (limit+1))",
+        "Flag.Empty<u8>\nis .Empty",
+        "if return\n{}",
+        "both(a<b,c>$name)",
+        "(({let a=1;a+2}))",
+        "let (a,b,)=x",
+        "both(a+b\n < $name,size > (limit+1))",
+        "$name // keep\n < limit",
+    ]
+    {
+        let src = "fn f(){$expr}"
+        let want = blood.drive_core.format_file("a.blood", src)?
+        let doc = OpenDoc {
+            uri: "file:///w/a.blood",
+            language_id: "blood",
+            version: 1,
+            text: src.clone(),
+            index: LineIndex.build(src),
+        }
+        for range in [Option.Some(selection), Option.None] {
+            let edits = formatting_edits(doc, enc, range)
+            assert edits.len() == 1
+            assert apply_ranged_change(
+                src,
+                doc.index,
+                edits[0].range,
+                edits[0].new_text,
+                enc,
+            )? == want
+        }
+    }
+}
+
+test "formatting uses the same record margin for whole documents and ranges" {
+    for n in [49u64, 50u64] {
+        let name = std.text.repeat("x", n)
+        let src = "fn f(){Point{x:1,y:2,z:$name,}.z}"
+        let doc = OpenDoc {
+            uri: "file:///w/a.blood",
+            language_id: "blood",
+            version: 1,
+            text: src.clone(),
+            index: LineIndex.build(src),
+        }
+        let pos = Position { line: 0, character: 10 }
+        let want = blood.drive_core.format_file("a.blood", src)?
+        assert want.contains("Point {\n") == (n == 50)
+        for selection in [
+            Option<Range>.None,
+            Option<Range>.Some(Range { start: pos, end: pos }),
+        ]
+        {
+            let edits = formatting_edits(doc, .Utf16, selection)
+            assert edits.len() == 1
+            assert apply_ranged_change(
+                src,
+                doc.index,
+                edits[0].range,
+                edits[0].new_text,
+                .Utf16,
+            )? == want
+        }
+    }
+}
+
+test "format ranges include attached docs and respect skipped declarations" {
+    let src = "fn other( ){}\n///Hello\nfn next( ){1}\nfn end( ){0}\n"
+    let want =
+        "fn other( ){}\n\n/// Hello\nfn next() {\n    1\n}\n\nfn end( ){0}\n"
+    let enc = PositionEncoding.Utf16
+    for lines in [(1u64, 1u64), (1u64, 2u64), (2u64, 2u64)] {
+        let start = Position { line: lines.0.to_u32(), character: 0 }
+        let end = Position { line: lines.1.to_u32(), character: 4 }
+        let range = Range { start, end }
+        let doc = OpenDoc {
+            uri: "file:///w/a.blood",
+            language_id: "blood",
+            version: 1,
+            text: src.clone(),
+            index: LineIndex.build(src),
+        }
+        let edits = formatting_edits(doc, enc, .Some(range))
+        assert edits.len() == 1
+        assert apply_ranged_change(
+            src,
+            doc.index,
+            edits[0].range,
+            edits[0].new_text,
+            enc,
+        )? == want
+        let skipped = "// fmt: skip\n///Hello\nfn next( ){1}\nfn end( ){0}\n"
+        let untouched = OpenDoc {
+            uri: doc.uri.clone(),
+            language_id: "blood",
+            version: 2,
+            text: skipped.clone(),
+            index: LineIndex.build(skipped),
+        }
+        assert formatting_edits(untouched, enc, .Some(range)).is_empty()
+    }
+}
+
+test "format ranges clamp columns at line ends but reject invalid boundaries" {
+    for enc in [PositionEncoding.Utf8, PositionEncoding.Utf16] {
+        for eol in ["\n", "\r\n"] {
+            let src = "fn a(){let x=1}${eol}// 🩸${eol}fn b(){let y=2}$eol"
+            let doc = OpenDoc {
+                uri: "file:///w/a.blood",
+                language_id: "blood",
+                version: 1,
+                text: src.clone(),
+                index: LineIndex.build(src),
+            }
+            for column in [15u32, 16u32, 2147483647u32] {
+                let edits = formatting_edits(
+                    doc,
+                    enc,
+                    .Some(lsp_test_range(2, 0, 2, column)),
+                )
+                assert edits.len() == 1
+                assert edits[0].range == lsp_test_range(2, 0, 2, 15)
+                assert edits[0].new_text == "fn b() {${eol}    let y = 2${eol}}"
+            }
+            for invalid in [
+                lsp_test_range(2, 20, 2, 19),
+                lsp_test_range(2, 0, 4, 0),
+                lsp_test_range(1, 4, 2, 5),
+                lsp_test_range(2, 1, 1, 0),
+            ]
+            {
+                assert formatting_edits(doc, enc, .Some(invalid)).is_empty()
+            }
+        }
+    }
+}
+
+test "range formatting separates a declaration from its own namespace" {
+    for docs in ["", "/// Body\n"] {
+        let prefix = "namespace a\nfn f(){1}\nnamespace b\n"
+        let src = "$prefix${docs}fn g(){2}"
+        let doc = OpenDoc {
+            uri: "file:///w/a.blood",
+            language_id: "blood",
+            version: 1,
+            text: src.clone(),
+            index: LineIndex.build(src),
+        }
+        let edits =
+            formatting_edits(doc, .Utf16, .Some(lsp_test_range(3, 0, 3, 1)))
+        assert edits.len() == 1
+        assert apply_ranged_change(
+            src,
+            doc.index,
+            edits[0].range,
+            edits[0].new_text,
+            .Utf16,
+        )? == "$prefix\n${docs}fn g() {\n    2\n}\n"
+    }
+}
+
+test "untitled buffers infer the manifest grammar for document and range edits" {
+    let src = "Workspace{members:[]}"
+    let doc = OpenDoc {
+        uri: "untitled:Untitled-1",
+        language_id: "blood",
+        version: 1,
+        text: src.clone(),
+        index: LineIndex.build(src),
+    }
+    for selection
+        in [Option<Range>.None, Option.Some(lsp_test_range(0, 3, 0, 4))]
+    {
+        let edits = formatting_edits(doc, .Utf16, selection)
+        assert edits.len() == 1
+            && edits[0].new_text == "Workspace { members: [] }\n"
+        let named = OpenDoc {
+            uri: "virtual:/a.blood",
+            language_id: "blood",
+            version: 1,
+            text: src.clone(),
+            index: LineIndex.build(src),
+        }
+        assert formatting_edits(named, .Utf16, selection).is_empty()
+    }
+}
+
+test "format ranges separate the last declaration from a trailing empty namespace" {
+    for pair in [("", 0u32), ("namespace a\n", 1u32)] {
+        let gap = if pair.1 == 0 { "" } else { "\n" }
+        let src = "${pair.0}fn f(){1}${gap}namespace b\n"
+        let doc = OpenDoc {
+            uri: "file:///w/a.blood",
+            language_id: "blood",
+            version: 1,
+            text: src.clone(),
+            index: LineIndex.build(src),
+        }
+        let selection = Option.Some(lsp_test_range(pair.1, 0, pair.1, 9))
+        let edits = formatting_edits(doc, .Utf16, selection)
+        assert edits.len() == 1
+        assert apply_ranged_change(
+            src,
+            doc.index,
+            edits[0].range,
+            edits[0].new_text,
+            .Utf16,
+        )? ==
+            blood.drive_core.format_file("a.blood", src)?
+    }
+}
+
+test "format refuses malformed file URIs instead of treating them as virtual buffers" {
+    for uri in [
+        "file:/a.blood",
+        "file:///w/%00.blood",
+        "FILE:///w/%GG.blood",
+        "file:///w/a.blood?query",
+    ]
+    {
+        assert formatting_buffer(uri) is .None
+    }
+}
+
+test "format file URIs decode once and virtual documents use their own names" {
+    let src = "Package{name:\"edited\"}"
+    for uri in [
+        "file:///w/%70ackage.blood",
+        "virtual:/w/package.blood",
+        "file:///w/%2570ackage.blood",
+    ]
+    {
+        let doc = OpenDoc {
+            uri: uri.clone(),
+            language_id: "blood",
+            version: 1,
+            text: src.clone(),
+            index: LineIndex.build(src),
+        }
+        for range
+            in [Option<Range>.None, Option.Some(lsp_test_range(0, 2, 0, 3))]
+        {
+            let edits = formatting_edits(doc, .Utf16, range)
+            if uri.contains("%25") {
+                assert edits.is_empty()
+            } else {
+                assert edits.len() == 1
+                    && edits[0].new_text == "Package { name: \"edited\" }\n"
+            }
+        }
+    }
+}
+
+test "named format buffers follow the Unix backslash rule" {
+    if std.path.host_flavor() is .Windows {
+        return
+    }
+    let src = "fn f(){1}"
+    let doc = OpenDoc {
+        uri: "file:///w/a%5Cb.blood",
+        language_id: "blood",
+        version: 1,
+        text: src.clone(),
+        index: LineIndex.build(src),
+    }
+    for selection
+        in [Option<Range>.None, Option.Some(lsp_test_range(0, 1, 0, 2))]
+    {
+        assert formatting_edits(doc, .Utf16, selection).is_empty()
+    }
+}
+
+test "format generated unsaved buffers agree with the CLI and complete item ranges" {
+    let t = std.tape.fresh(1166)
+    for eol in ["\n", "\r\n"] {
+        for family in 0..blood.print.FORMAT_FAMILIES {
+            let sample = blood.print.format_example(mut t, family, eol)
+            let doc = OpenDoc {
+                uri: "file:///w/${sample.path}",
+                language_id: "blood",
+                version: 1,
+                text: sample.input.clone(),
+                index: LineIndex.build(sample.input),
+            }
+            for enc in [PositionEncoding.Utf8, PositionEncoding.Utf16] {
+                let whole = formatting_edits(doc, enc, .None)
+                assert whole.len() == 1 && whole[0].new_text == sample.expected
+                // The skip directive and whitespace before an unselected item
+                // are outside the range and retain their source spelling.
+                if sample.input.starts_with("// fmt: skip") {
+                    continue
+                }
+                let edits = formatting_edits(
+                    doc,
+                    enc,
+                    .Some(lsp_test_range(0, 1, 0, 2)),
+                )
+                assert edits.len() == 1
+                assert apply_ranged_change(
+                    doc.text,
+                    doc.index,
+                    edits[0].range,
+                    edits[0].new_text,
+                    enc,
+                )? == sample.expected
+                if sample.path != "a.blood" {
+                    continue
+                }
+                let prefix = "fn before( ){\"🩸\"}$eol$eol"
+                let suffix = "${eol}fn after( ){2}"
+                let src = "$prefix${sample.input}$suffix"
+                let middle = OpenDoc {
+                    uri: doc.uri.clone(),
+                    language_id: "blood",
+                    version: 2,
+                    text: src.clone(),
+                    index: LineIndex.build(src),
+                }
+                let only = formatting_edits(
+                    middle,
+                    enc,
+                    .Some(lsp_test_range(2, 1, 2, 2)),
+                )
+                assert only.len() == 1
+                let changed = apply_ranged_change(
+                    src,
+                    middle.index,
+                    only[0].range,
+                    only[0].new_text,
+                    enc,
+                )?
+                assert changed == "$prefix${sample.expected}$suffix"
+            }
+        }
+    }
+}
+
+test "a full range formats a comment-only buffer just like a whole document" {
+    let src = "// hi"
+    let doc = OpenDoc {
+        uri: "file:///w/a.blood",
+        language_id: "blood",
+        version: 1,
+        text: src.clone(),
+        index: LineIndex.build(src),
+    }
+    let range = Range {
+        start: Position { line: 0, character: 0 },
+        end: Position { line: 0, character: 5 },
+    }
+    for selection in [Option<Range>.None, .Some(range)] {
+        let edits = formatting_edits(doc, .Utf16, selection)
+        assert edits.len() == 1
+        assert edits[0].range == range && edits[0].new_text == "// hi\n"
+    }
+}

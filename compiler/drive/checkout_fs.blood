@@ -322,6 +322,7 @@ priv fn checkout_open_dir(
     root: str,
     parts: [str],
     invalid_msg: str = "invalid path segment",
+    search_ancestors: bool = false,
 ) -> Result<std.os.DirFd, CheckoutOpenError> needs { std.os.Libc } {
     if std.os.target() is .Windows | .Wasm { return .Err(.Io { why: CHECKOUT_UNSUPPORTED_MSG }) }
     for seg in parts {
@@ -333,8 +334,14 @@ priv fn checkout_open_dir(
     let cur = try { std.os.DirFd.open_dir(root_path)? } catch {
         std.os.Errno { code } => return .Err(checkout_dir_open_err(code))
     }
-    for seg in parts {
-        let next = try { cur.open_dir_at_nofollow(seg)? } catch {
+    for i in 0..parts.len() {
+        let next = try {
+            if search_ancestors && i + 1 < parts.len() {
+                cur.open_search_at_nofollow(parts[i])?
+            } else {
+                cur.open_dir_at_nofollow(parts[i])?
+            }
+        } catch {
             std.os.Errno { code } => {
                 std.os.DirFd.close_quiet(move cur)
                 return .Err(checkout_dir_open_err(code))
@@ -349,6 +356,7 @@ priv fn checkout_open_dir(
 priv fn checkout_open_parent(
     root: str,
     parts: [str],
+    search_ancestors: bool = false,
 ) -> Result<std.os.DirFd, CheckoutOpenError> needs { std.os.Libc } {
     if parts.len() == 0 { return .Err(.Invalid { why: "empty path" }) }
     let last = parts.len() - 1
@@ -356,7 +364,7 @@ priv fn checkout_open_parent(
     if !checkout_leaf_valid(parts[last]) {
         return .Err(.Invalid { why: bad })
     }
-    checkout_open_dir(root, parts[0..last], bad)
+    checkout_open_dir(root, parts[0..last], bad, search_ancestors)
 }
 
 /// Opens `parts` beneath trusted `root` without following symlinks on any child step (`root`
@@ -372,13 +380,15 @@ pub fn CheckedCheckoutWriter.open_dir(
 }
 
 /// Opens the parent directory for `parts` under `root`, refusing any invalid segment before
-/// touching the filesystem. POSIX-only; callers on Windows/WASM use `k2_replace_regular_file` /
+/// touching the filesystem. With `search_ancestors`, only the final parent is opened for reading.
+/// POSIX-only; callers on Windows/WASM use `k2_replace_regular_file` /
 /// `std.sys.Fs.write_os`.
 pub fn CheckedCheckoutWriter.open_parent(
     root: str,
     parts: [str],
+    search_ancestors: bool = false,
 ) -> Result<std.os.DirFd, str> needs { std.os.Libc } {
-    match move checkout_open_parent(root, parts) {
+    match move checkout_open_parent(root, parts, search_ancestors) {
         .Ok(fd) => .Ok(move fd)
         .Err(err) => .Err((move err).message())
     }
@@ -471,12 +481,14 @@ priv enum CheckoutRenameHook {
 /// Package-private seam letting tests interleave staged-temp substitution, ambiguous `renameat`
 /// errnos, or delayed `close` errnos without production code writing hook-supplied bytes.
 priv service CheckoutStageHook {
+    fn before_write(fd: std.os.Fd, bytes: [u8]) fails { std.os.Errno }
     fn before_verify(tmp_name: str)
     fn on_rename() -> CheckoutRenameHook
     fn on_close_errno() -> Option<i32>
 }
 
 priv layer NoCheckoutStageHook: CheckoutStageHook {
+    fn before_write(_fd: std.os.Fd, _bytes: [u8]) fails { std.os.Errno } {}
     fn before_verify(_tmp_name: str) {}
     fn on_rename() -> CheckoutRenameHook { .Run }
     fn on_close_errno() -> Option<i32> { .None }
@@ -577,6 +589,7 @@ priv fn checkout_replace_staged(
         .Ok(id) => id
     }
     let io_err: Option<i32> = try {
+        CheckoutStageHook.before_write(tmp_fd, out_bytes)?
         std.os.write_all(tmp_fd, out_bytes)?
         if orig.mode_to_apply() is .Some(mode) { std.os.fchmod(tmp_fd.borrow().raw_fd(), mode)? }
         std.os.sync(tmp_fd)?

@@ -1,0 +1,517 @@
+namespace blood.drive
+
+priv fn exec_fmt(request: FmtRequest) -> (str, u8)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc }
+{
+    // The driver decodes argv lossily. Validate the original bytes before
+    // using either an operand or a stdin path hint to select a file.
+    if !(request is .Config) {
+        for arg in std.os.args_bytes() {
+            if !std.bytes.is_valid_utf8(arg.view_of()) {
+                return ("fmt: expected a UTF-8 path\n", 2)
+            }
+        }
+    }
+    match request {
+        .Config => (blood.print.format_config(), 0),
+        .Stdin { mode, path, fragment } => {
+            let buffer = if path is .Some(file) {
+                blood.drive_core.FormatBuffer.File { path: file.clone() }
+            } else {
+                blood.drive_core.FormatBuffer.Untitled
+            }
+            if !buffer.supported() {
+                return ("fmt: unsupported backslash in path\n", 2)
+            }
+            let raw = std.sys.Stdio.read_all_bytes(blood.print.FORMAT_MAX_BYTES)
+                ?? return ("fmt: cannot read stdin (16 MiB limit)\n", 2)
+            let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw))
+                ?? return ("fmt: stdin is not UTF-8\n", 2)
+            fmt_stdin(fmt_resolve_buffer(buffer), src, mode, fragment)
+        }
+        .Files { paths, mode } => provide { NoCheckoutStageHook } {
+            fmt_paths(paths, mode)
+        },
+    }
+}
+
+priv fn fmt_absolute(cwd: str, path: str) -> str {
+    // macOS exposes these system directories through symlinks.
+    if std.os.target() is .MacOs
+        && (
+            path.starts_with("/tmp/")
+                || path.starts_with("/var/")
+                || path == "/tmp"
+                || path == "/var"
+        )
+    {
+        return "/private$path"
+    }
+    std.path.join_in(std.path.host_flavor(), cwd, path)
+}
+
+/// A batch reports every refusal. A refusal outranks pending edits.
+priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8)
+    needs { std.sys.Fs, std.os.Libc, CheckoutStageHook }
+{
+    let patch = mode is .Diff
+    let cwd = provide { std.sys.FsSys } {
+        std.sys.cwd() ?? return ("fmt: cannot determine working directory\n", 2)
+    }
+    let pending: Vec<str> = []
+    let seen = Set.new<str>()
+    let rules = FormatIgnores {}
+    let output = ""
+    let code = 0u8
+    for path in paths {
+        if path.is_empty() {
+            return ("fmt: empty path\n", 2)
+        }
+        pending.push(fmt_absolute(cwd, path))
+    }
+    let i = 0u64
+    while i < pending.len() {
+        let path = pending[i].clone()
+        i += 1
+        let (message, status) = fmt_path(
+            cwd,
+            path,
+            i <= paths.len,
+            mut pending,
+            mut seen,
+            mut rules,
+            mode,
+        )
+        // Never mix patches and diagnostics in a failed batch.
+        if patch && status == 2 && code != 2 {
+            output = ""
+        }
+        if !patch || code != 2 || status == 2 {
+            output.push(message)
+        }
+        if status > code {
+            code = status
+        }
+    }
+    (output, code)
+}
+
+/// A directory walk already yields stored spellings. For explicit macOS
+/// operands ask the kernel, since case and Unicode aliases can cover any
+/// component. Compare identities only to validate the open, never as the
+/// deduplication key: distinct hard links each need their own patch.
+priv fn fmt_stored_path(path: str, stat: std.sys.Stat) -> Option<str>
+    needs { std.sys.Fs }
+{
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .None
+    defer {
+        let _ = try std.sys.Fs.close(move fd)
+    }
+    let held = std.sys.Fs.stat_fd(fd) ?? return .None
+    let .Some(id) = stat.file_id() else {
+        return .None
+    }
+    if held.kind != stat.kind || held.file_id() != .Some(id) {
+        return .None
+    }
+    if std.sys.Fs.native_fd(fd) is .None {
+        return .Some(path.clone())
+    }
+    std.sys.Fs.darwin_path(fd)
+}
+
+priv fn fmt_path(
+    cwd: str,
+    raw: str,
+    explicit: bool,
+    mut pending: Vec<str>,
+    mut seen: Set<str>,
+    mut rules: FormatIgnores,
+    mode: FmtMode,
+) -> (str, u8)
+    needs { std.sys.Fs, std.os.Libc, CheckoutStageHook }
+{
+    let patch = mode is .Diff
+    let flavor = std.path.host_flavor()
+    // Validate every directory component before lexical normalization can
+    // erase it. In particular file/.., missing/.. and file/ are not paths
+    // to a directory, even when the normalized spelling names one.
+    if !blood.drive_core.format_path_supported(raw) {
+        return ("fmt: unsupported backslash in path\n", 2)
+    }
+    if patch {
+        for i in 0..raw.len() {
+            if raw.byte(i) < ' ' || raw.byte(i) == 127 {
+                return (
+                    "fmt: --diff cannot represent control characters in paths\n",
+                    2,
+                )
+            }
+        }
+    }
+    if explicit {
+        for i in 1..raw.len() {
+            if !std.path.is_sep_in(flavor, raw.byte(i))
+                || std.path.is_sep_in(flavor, raw.byte(i - 1))
+            {
+                continue
+            }
+            if flavor is .Windows && i == 2 && raw.byte(1) == ':' {
+                continue
+            }
+            let parent = raw[0..i]
+            let stat = std.sys.Fs.lstat(parent)
+                ?? return ("fmt: $parent is not an accessible directory\n", 2)
+            if stat.kind is .Symlink {
+                return ("fmt: $raw contains a symbolic link\n", 2)
+            }
+            if !(stat.kind is .Dir) {
+                return ("fmt: $parent is not an accessible directory\n", 2)
+            }
+        }
+    }
+    let clean = std.path.normalize_in(flavor, raw)
+    let stat = try {
+        std.sys.Fs.lstat(clean)?
+    } catch {
+        std.sys.IoError { kind, .. } =>
+            return ("fmt: $clean: ${kind.message()}\n", 2),
+    }
+    if stat.kind is .Symlink && explicit {
+        return ("fmt: $clean is a symbolic link\n", 2)
+    }
+    if stat.kind is .Symlink {
+        return ("", 0)
+    }
+    if explicit && std.os.target() is .MacOs && stat.kind is .File | .Dir {
+        clean = fmt_stored_path(clean, stat)
+            ?? return ("fmt: cannot resolve stored path $clean\n", 2)
+    }
+    match fmt_ignored(mut rules, clean) {
+        .Ok(true) => return ("", 0),
+        .Ok(false) => (),
+        .Err(why) => return ("fmt: $why\n", 2),
+    }
+    let rel = std.path.relative_in(flavor, cwd, clean)
+    let outside = rel.starts_with("../")
+        || rel == ".."
+        || std.path.is_abs_in(flavor, rel)
+        || (flavor is .Windows && rel.starts_with("..\\"))
+    if patch && outside {
+        return (
+            "fmt: --diff requires paths inside the working directory: $clean\n",
+            2,
+        )
+    }
+    let path = if outside { clean.clone() } else { rel }
+    if !seen.insert_str_view(clean) {
+        return ("", 0)
+    }
+    if stat.kind is .Dir {
+        let entries =
+            std.sys.Fs.list(clean) ?? return ("fmt: cannot list $path\n", 2)
+        let children: Vec<str> = []
+        for entry in entries {
+            let name = entry.name
+            if entry.hidden
+                || name.starts_with(".")
+                || entry.kind is .Symlink | .Other
+            {
+                continue
+            }
+            if entry.kind is .Dir {
+                if name == "node_modules"
+                    || name == "target"
+                    || name == "dist"
+                    || name == "generated"
+                    || name == "scratch"
+                {
+                    continue
+                }
+            } else if !name.ends_with(".blood") {
+                continue
+            }
+            children.push(std.path.join(clean, name))
+        }
+        children.sort()
+        for child in children {
+            pending.push(child.clone())
+        }
+        return ("", 0)
+    }
+    if !(stat.kind is .File) {
+        return ("fmt: $path is not a regular file\n", 2)
+    }
+    if stat.len > blood.print.FORMAT_MAX_BYTES {
+        return ("fmt: $path exceeds 16 MiB\n", 2)
+    }
+    let file = CheckoutFile {
+        path: clean.clone(),
+        limit: blood.print.FORMAT_MAX_BYTES,
+    }
+    let .Some(bytes) = file.read() else {
+        return ("fmt: cannot read regular file $path\n", 2)
+    }
+    let src = bytes_to_utf8(bytes) ?? return ("fmt: $path is not UTF-8\n", 2)
+    let (out, status) = fmt_text(.Some(path.clone()), src, mode)
+    if status != 0 || !(mode is .Write) {
+        return (out, status)
+    }
+    if src == out {
+        return ("", 0)
+    }
+    if std.os.target() is .Windows | .Wasm {
+        if file.read() != .Some(bytes) || !k2_replace_regular_file(clean, out) {
+            return ("fmt: cannot replace $path\n", 2)
+        }
+    } else {
+        let base =
+            std.path.file_name(clean) ?? return ("fmt: invalid path $path\n", 2)
+        let dir = std.path.parent_in(flavor, clean)
+            ?? return ("fmt: invalid path $path\n", 2)
+        let probe = std.sys.Fs.open(dir, .ReadNonBlockNoFollow)
+            ?? return ("fmt: cannot open directory $dir\n", 2)
+        defer std.sys.close_quiet(move probe)
+        if !std.sys.Fs.allow_native_child_mutations(probe)
+            || std.sys.Fs.native_fd(probe) is .None
+        {
+            return ("fmt: cannot replace $path\n", 2)
+        }
+        let held = std.sys.Fs.stat_fd(probe)
+            ?? return ("fmt: cannot inspect $dir\n", 2)
+        let parts = clean[1..clean.len()].clone().split("/")
+        // Only the final parent needs a readable descriptor for fsync.
+        let parent = match CheckedCheckoutWriter.open_parent("/", parts, true) {
+            .Ok(dir) => move dir,
+            .Err(why) => return ("fmt: $path: $why\n", 2),
+        }
+        defer std.os.DirFd.close_quiet(move parent)
+        let opened =
+            parent.borrow().fstat() ?? return ("fmt: cannot inspect $dir\n", 2)
+        if held.file_id() is .None
+            || held.file_id() != std.sys.stat_meta(opened).file_id()
+        {
+            return ("fmt: directory changed while formatting $path\n", 2)
+        }
+        let original = match CheckedCheckoutWriter.read_writable_at(
+            parent,
+            base,
+            .Some(blood.print.FORMAT_MAX_BYTES),
+        ) {
+            .Ok(f) => f,
+            .Err(why) => return ("fmt: $path: $why\n", 2),
+        }
+        if original.text != src {
+            return ("fmt: $path changed while formatting\n", 2)
+        }
+        let writer = CheckedCheckoutWriter { temp_prefix: ".blood-fmt" }
+        match move checkout_replace_at_pinned(
+            writer,
+            parent,
+            base,
+            original,
+            out,
+        ) {
+            .Stale => return ("fmt: $path changed while formatting\n", 2),
+            .Failed { why } => return ("fmt: $path: $why\n", 2),
+            .Published { sync_errno, pin, .. } => {
+                if fmt_finish_write(path, move pin, sync_errno) is .Some(msg) {
+                    return (msg, 2)
+                }
+            }
+            .RenameUncertain { why, id, pin } => {
+                // Keep the staged inode pinned until we know which file is installed.
+                let state = reconcile_uncertain_at(
+                    parent,
+                    base,
+                    src,
+                    out,
+                    id,
+                    original.identity(),
+                )
+                if state is .Ours {
+                    let sync = checkout_sync_parent(parent)
+                    if fmt_finish_write(path, move pin, sync) is .Some(msg) {
+                        return (msg, 2)
+                    }
+                    return ("fmt: wrote $path despite rename error: $why\n", 2)
+                }
+                std.os.close_quiet(move pin)
+                if state is .Original {
+                    return ("fmt: $path unchanged: $why\n", 2)
+                }
+                return ("fmt: cannot confirm contents of $path: $why\n", 2)
+            }
+        }
+    }
+    ("formatted $path\n", 0)
+}
+
+/// Close the staged descriptor once, even if syncing the parent failed.
+priv fn fmt_finish_write(
+    path: str,
+    move pin: std.os.Fd,
+    sync_errno: Option<i32>,
+) -> Option<str>
+    needs { std.os.Libc, CheckoutStageHook }
+{
+    let closed = checkout_close_pin(move pin)
+    if sync_errno is .Some(err) {
+        return .Some("fmt: wrote $path but directory sync failed ($err)\n")
+    }
+    if closed is .Some(err) {
+        return .Some("fmt: wrote $path but close failed ($err)\n")
+    }
+    .None
+}
+
+priv enum BufferSelection {
+    Format { path: Option<str> },
+    Ignore,
+    Refuse { why: str },
+}
+
+/// Unsaved files can live beneath a directory alias. Resolve the longest
+/// existing prefix without following links, keeping the user's new names.
+priv fn fmt_overlay_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let last: Option<(u64, std.sys.Stat)> = .None
+    for i in 1..=path.len() {
+        if i < path.len() && path.byte(i) != '/' {
+            continue
+        }
+        let stat = try {
+            std.sys.Fs.lstat(path[0..i])?
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                // A lexical ".." could return to an unchecked alias or link.
+                for part in path[i..path.len()].clone().split("/") {
+                    if part == ".." {
+                        return .None
+                    }
+                }
+                break
+            }
+            std.sys.IoError { .. } => return .None,
+        }
+        if !(stat.kind is .Dir) && !(i == path.len() && stat.kind is .File) {
+            return .None
+        }
+        last = .Some((i, stat))
+    }
+    let .Some((end, stat)) = last else {
+        return .Some(path.clone())
+    }
+    let name = fmt_stored_path(path[0..end].clone(), stat) ?? return .None
+    let suffix = path[end..path.len()]
+    .Some("$name$suffix")
+}
+
+/// Read metadata and ignore files only. The caller owns the overlay bytes.
+priv fn fmt_resolve_buffer(
+    buffer: blood.drive_core.FormatBuffer,
+) -> BufferSelection
+    needs { std.sys.Fs }
+{
+    let .File { path } = buffer else {
+        return .Format { path: buffer.path() }
+    }
+    let cwd = provide { std.sys.FsSys } {
+        std.sys.cwd()
+            ?? return .Refuse { why: "cannot determine working directory" }
+    }
+    let stored = fmt_absolute(cwd, path)
+    if std.os.target() is .MacOs {
+        stored = fmt_overlay_path(stored)
+            ?? return .Refuse { why: "cannot resolve stored path $path" }
+    }
+    stored = std.path.normalize_in(std.path.host_flavor(), stored)
+    let rules = FormatIgnores {}
+    match fmt_ignored(mut rules, stored) {
+        .Ok(true) => .Ignore,
+        .Ok(false) => .Format { path: .Some(stored) },
+        .Err(why) => .Refuse { why: why.clone() },
+    }
+}
+
+priv fn fmt_stdin(
+    resolved: BufferSelection,
+    src: str,
+    mode: FmtMode,
+    fragment: bool,
+) -> (str, u8) {
+    match resolved {
+        .Ignore => (if mode is .Write { src.clone() } else { "" }, 0),
+        .Format { path } => fmt_named_text(
+            "-",
+            blood.drive_core.format_name(path, src),
+            src,
+            mode,
+            fragment,
+        ),
+        .Refuse { why } => ("fmt: $why\n", 2),
+    }
+}
+
+priv fn fmt_text(input: Option<str>, src: str, mode: FmtMode) -> (str, u8) {
+    fmt_named_text(
+        input ?? "-",
+        blood.drive_core.format_name(input, src),
+        src,
+        mode,
+        false,
+    )
+}
+
+priv fn fmt_named_text(
+    path: str,
+    name: str,
+    src: str,
+    mode: FmtMode,
+    fragment: bool,
+) -> (str, u8) {
+    let out = try {
+        if fragment {
+            blood.print.format_document(src, .Fragment)?
+        } else {
+            blood.drive_core.format_input(name, src)?
+        }
+    } catch {
+        blood.Rejected { diags } => {
+            if diags.len() > 0 {
+                let d = diags[0]
+                if d.args.len() > 0
+                    && d.args[0] is blood.DiagArg.Word { text }
+                {
+                    return (
+                        "fmt: $path at byte ${blood.parse_offset(d)}: $text\n",
+                        2,
+                    )
+                }
+            }
+            return ("fmt: cannot parse $path\n", 2)
+        }
+    }
+    if mode is .Write {
+        return (out, 0)
+    }
+    if src == out {
+        return ("", 0)
+    }
+    if mode is .Diff {
+        let label = if std.path.host_flavor() is .Windows {
+            path.replace("\\", "/")
+        } else {
+            path.clone()
+        }
+        // BSD patch reads up to the first space unless a tab ends the file name.
+        // Keep literal quotes in the path after the a/ or b/ prefix.
+        if label.contains(" ") || label.contains("\"") {
+            label.push("\t")
+        }
+        let bytes = diff.format_unified(src, out, "a/$label", "b/$label", 3)
+        let text = bytes_to_utf8(std.bytes.Bytes.into_vec(move bytes))
+            ?? return ("fmt: cannot render diff for $path\n", 2)
+        return (text, 1)
+    }
+    ("would format $path\n", 1)
+}

@@ -724,6 +724,30 @@ jobs:
           BLOOD_CACHE_DIR: ${{ runner.temp }}/pr-cache
         run: |
           "$RUNNER_TEMP/blood-pr" --frozen check compiler/
+      - name: Check formatter output and round trips with Stage-1
+        env:
+          BLOOD_DB: ${{ runner.temp }}/pr-store
+        run: |
+          set -eu
+          compiler="$RUNNER_TEMP/blood-pr"
+          "$compiler" fmt --check compiler/print/format/smoke_tests.blood
+          "$compiler" --frozen test compiler/{drive,lsp,print}/format_tests.blood compiler/print/format/*_tests.blood
+          sample="$RUNNER_TEMP/format-sample"
+          mkdir -p "$sample"
+          cp package.blood workspace.blood compiler/check/fails.blood std/perf.blood "$sample/"
+          "$compiler" fmt "$sample"
+          "$compiler" fmt --check "$sample"
+          printf 'let x=1+2' | "$compiler" fmt --fragment - > "$sample/out"
+          printf 'let x = 1 + 2\n' | cmp - "$sample/out"
+          printf 'broken.blood\n' > "$sample/.bloodfmtignore"
+          printf 'fn broken(' > "$sample/broken.blood"
+          "$compiler" fmt --check "$sample" "$sample/broken.blood"
+          printf '*.blood\n' > "$sample/.bloodfmtignore"
+          printf '\377' > "$sample/bad-utf8"
+          if "$compiler" fmt --stdin-filepath "$sample/okay.blood" - < "$sample/bad-utf8" 2> "$sample/err"; then exit 1; else test "$?" = 2; fi
+          grep -Fx 'fmt: stdin is not UTF-8' "$sample/err"
+          if "$compiler" fmt --stdin-filepath 'invalid\path.blood' - < "$sample/bad-utf8" 2> "$sample/err"; then exit 1; else test "$?" = 2; fi
+          grep -Fx 'fmt: unsupported backslash in path' "$sample/err"
       - name: New binary runs std/core_tests.blood
         env:
           BLOOD_CACHE_DIR: ${{ runner.temp }}/pr-cache

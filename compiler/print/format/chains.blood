@@ -1,0 +1,84 @@
+namespace blood.print
+
+/// A broken first operand puts the operator on its closing line. Refit
+/// a single suffix there without partially joining a longer chain.
+priv fn suffix_fits(
+    ts: [blood.SourceToken],
+    doc: Document,
+    cur: LayoutCursor,
+    owner: Frame,
+) -> bool {
+    let i = cur.at
+    let end = owner.end.to_u64()
+    if owner.continued
+        || !doc.nodes[cur.line_start].closes
+        || i <= cur.line_start
+        || doc.nodes[i].breaks_chain
+        || !line_fits(ts, doc, cur, end)
+    {
+        return false
+    }
+    let j = i + 1
+    while j < end
+        && !doc.nodes[j].method
+        && doc.nodes[j].wrap == 0
+        && !doc.nodes[j].comment
+    {
+        j = group_end(doc.nodes, j) + 1
+    }
+    j == end
+}
+
+priv fn layout_operator(
+    ts: [blood.SourceToken],
+    doc: Document,
+    mut cur: LayoutCursor,
+    mut active: Vec<Frame>,
+) {
+    let i = cur.at
+    let after_dot =
+        i > 0 && doc.nodes[i - 1].receiver && doc.nodes[i].breaks_chain
+    if active.is_empty()
+        || !(doc.nodes[i].wrap > 0 || doc.nodes[i].receiver || after_dot)
+    {
+        return
+    }
+    let owner = active[active.len() - 1]
+    let expand = owner.expanded && !suffix_fits(ts, doc, cur, owner)
+    // A forced break on either side of a dot belongs to the entire chain.
+    if owner.kind is .Receiver && (doc.nodes[i].receiver || after_dot) {
+        cur.plan[i].until = owner.end
+        if doc.nodes[i].method {
+            active[active.len() - 1].continued = true
+        }
+        if doc.nodes[i].method && expand && !doc.nodes[i + 1].breaks_chain {
+            cur.plan[i].line = true
+        }
+    }
+    if owner.kind is .Infix { level } && level == doc.nodes[i].wrap {
+        cur.plan[i].until = owner.end
+        active[active.len() - 1].continued = true
+        cur.plan[i + 1].until = owner.end
+        if expand {
+            let at = if leading_operator(ts, doc.nodes, i) { i } else { i + 1 }
+            cur.plan[at].line = true
+        }
+    }
+}
+
+/// The continuation's indentation is known only after the gap.
+priv fn refit_chains(
+    ts: [blood.SourceToken],
+    doc: Document,
+    cur: LayoutCursor,
+    mut active: Vec<Frame>,
+    mut work: LayoutWork,
+) {
+    let n = active.len()
+    while n > 0 && active[n - 1].kind is .Infix | .Receiver {
+        n -= 1
+        let last = active[n].end.to_u64()
+        work.evaluations += 1
+        active[n].expanded = !chain_fits(ts, doc, cur, last)
+    }
+}

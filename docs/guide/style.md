@@ -21,6 +21,9 @@ let names = [entry.name.clone() for entry in entries if entry.ok]
 The `.clone()` stays: each name belongs to the new list, and the copy is worth
 seeing.
 
+Use `blood fmt FILE` or pipe statements to `blood fmt --fragment -`.
+Indent with four spaces.
+
 ## Everyday idioms
 
 - Write plain `let`, omitting `;`, binder types, generic arguments, and numeric
@@ -37,13 +40,19 @@ seeing.
 This door can be open and locked at once:
 
 ```blood
-@derive(Copy) pub struct Door { pub open: bool, pub locked: bool }
+@derive(Copy)
+pub struct Door { pub open: bool, pub locked: bool }
 ```
 
 This one cannot, so nobody has to check:
 
 ```blood
-@derive(Copy) pub enum Door { Open, Closed, Locked }
+@derive(Copy)
+pub enum Door {
+    Open,
+    Closed,
+    Locked,
+}
 ```
 
 ## Packages, folders, files

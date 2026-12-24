@@ -7,6 +7,13 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 ```
 
+## Formatting source
+
+Run `blood fmt FILE` for four-space indentation and a soft limit of 80 display cells.
+See [Formatting Blood source](formatter.md) for layout rules, editor setup and exclusions.
+
+## Reading a signature
+
 Read the signature first. This program uses standard I/O, and it can fail with an I/O error. The `?` shows where.
 
 Blood leaves out what the compiler already knows, like a type the context fixes or which `Stdio` to use. The words that stay tell the reader something: `mut` lets a call change a value, `move` takes it, `.clone()` copies it, and `?` passes a failure up. Cut the words that say nothing, and never hide a copy or a failure.
@@ -64,7 +71,11 @@ pub struct Door { pub open: bool, pub locked: bool }
 This one can't, so nobody has to check:
 
 ```blood
-pub enum Door { Open, Closed, Locked }
+pub enum Door {
+    Open,
+    Closed,
+    Locked,
+}
 ```
 
 - **One id type per arena:** [`TyId`](../compiler/ir/ty.blood)/[`LocalId`](../compiler/ir/id.blood) wrap `priv raw: u32`; index arenas by `Ordinal`, not bare ints. When a new ID excludes one sentinel (`0` or max), back it with `std.NonZeroU64` or `std.NonMaxU32` so `Option<Id>` keeps the same size.

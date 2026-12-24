@@ -118,6 +118,12 @@ priv fn doc_line_bounds_range(raw: str, bs: u64, be: u64) -> (u64, u64) {
     (bs, end)
 }
 
+/// The exact Markdown payload of a physical doc line, without its marker.
+pub fn doc_line_content(raw: str) -> view str from { raw } {
+    let (lo, hi) = doc_line_bounds_range(raw, 0, raw.len())
+    raw[lo..hi]
+}
+
 /// Copies `raw[lo..hi]` into an owned `str`. Taking `raw` as a parameter lets `copy_param_slice`
 /// lower to a single `str_slice_copy` instead of allocating an intermediate slice before cloning.
 @inline priv fn doc_slice_owned(raw: str, lo: u64, hi: u64) -> str { raw[lo..hi].clone() }

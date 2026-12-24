@@ -1,0 +1,211 @@
+namespace blood.print
+
+/// Each 64-byte block counts the tokens before it and marks the bytes
+/// where tokens start. Counting starts strictly before an offset gives the
+/// first token at or after it, even inside a literal or a comment-only gap.
+@derive(Copy)
+priv struct TokenBlock { priv first: u64, priv starts: u64 }
+
+priv fn token_index(ts: [blood.SourceToken]) -> Vec<TokenBlock> {
+    let blocks =
+        Vec.with_capacity<TokenBlock>(ts[ts.len - 1].span.lo.to_u64() / 64 + 1)
+    for i in 0..ts.len {
+        let at = ts[i].span.lo.to_u64()
+        let block = at / 64
+        compiler.grow_to(
+            mut blocks,
+            block + 1,
+            TokenBlock { first: i, starts: 0 },
+        )
+        blocks[block].starts |= 1u64 << (at % 64)
+    }
+    blocks
+}
+
+@inline
+priv fn token_at(index: [TokenBlock], offset: u32) -> u64 {
+    let at = offset.to_u64()
+    let block = index[at / 64]
+    let before = (1u64 << (at % 64)) - 1
+    block.first + (block.starts & before).popcount()
+}
+
+@derive(Copy)
+priv struct CommaEdit { priv at: u32, priv remove: bool }
+
+/// Account for each optional list comma individually. A removed comma maps
+/// to the zero-width position after its element. Never ignore other changes.
+priv fn same_syntax(
+    src: str,
+    ts: [blood.SourceToken],
+    index: [TokenBlock],
+    a: blood.Surface,
+    out: str,
+    next: [blood.SourceToken],
+    commas: [CommaEdit],
+    b: blood.Surface,
+) -> bool {
+    let mapped = Vec.with_capacity<blood.TextSpan>(ts.len)
+    let edit = 0u64
+    let j = 0u64
+    for i in 0..ts.len {
+        let changed = edit < commas.len && commas[edit].at.to_u64() == i
+        if changed && commas[edit].remove {
+            if i == 0 || !(ts[i].kind is blood.Tok.Punct { p: .Comma }) {
+                return false
+            }
+            let at = mapped[i - 1].hi
+            mapped.push(blood.TextSpan { lo: at, hi: at })
+            edit += 1
+            continue
+        }
+        if j >= next.len {
+            return false
+        }
+        let t = next[j]
+        if ts[i].kind != t.kind || ts[i].angles != t.angles {
+            return false
+        }
+        let before = src[ts[i].span.lo.to_u64()..ts[i].span.hi.to_u64()]
+        let after = out[t.span.lo.to_u64()..t.span.hi.to_u64()]
+        if before != after
+            && (
+                !(t.kind is .Doc)
+                    || blood.doc_line_content(before) !=
+                    blood.doc_line_content(after)
+            )
+        {
+            return false
+        }
+        mapped.push(t.span)
+        j += 1
+        if changed {
+            if j >= next.len
+                || !(next[j].kind is blood.Tok.Punct { p: .Comma })
+            {
+                return false
+            }
+            edit += 1
+            j += 1
+        }
+    }
+    if edit != commas.len
+        || j != next.len
+        || a.docs.len() != b.docs.len()
+        || a.exprs.len() != b.exprs.len()
+        || a.types.len() != b.types.len()
+        || a.pats.len() != b.pats.len()
+        || a.scopes.len() != b.scopes.len()
+    {
+        return false
+    }
+    for i in 0..a.docs.len() {
+        if mapped[token_at(index, a.docs[i].target)].lo != b.docs[i].target {
+            return false
+        }
+    }
+    // The parser emits children in arena order. Compare each node's kind
+    // and token interval, including synthetic nodes and interpolation holes.
+    for i in 0..a.exprs.len() {
+        let x = a.exprs[i]
+        let y = b.exprs[i]
+        if std.EnumTag.tag(x.kind) != std.EnumTag.tag(y.kind)
+            || !same_span(ts, index, mapped, x.span, y.span)
+        {
+            return false
+        }
+        match x.kind {
+            .Call { args, .. } | .DotCall { args, .. } => match y.kind {
+                .Call { args: other, .. } | .DotCall { args: other, .. } => {
+                    if args.len() != other.len() {
+                        return false
+                    }
+                    for j in 0..args.len() {
+                        if args[j].binder != other[j].binder
+                            || args[j].value != other[j].value
+                        {
+                            return false
+                        }
+                    }
+                }
+                _ => return false,
+            },
+            _ => (),
+        }
+    }
+    for i in 0..a.types.len() {
+        if std.EnumTag.tag(a.types[i].kind) != std.EnumTag.tag(b.types[i].kind)
+            || !same_span(ts, index, mapped, a.types[i].span, b.types[i].span)
+        {
+            return false
+        }
+    }
+    for i in 0..a.pats.len() {
+        if std.EnumTag.tag(a.pats[i].kind) != std.EnumTag.tag(b.pats[i].kind)
+            || !same_span(ts, index, mapped, a.pats[i].span, b.pats[i].span)
+        {
+            return false
+        }
+    }
+    same_items(ts, index, mapped, a.items, b.items)
+        && same_items(ts, index, mapped, a.members, b.members)
+}
+
+priv fn same_items(
+    ts: [blood.SourceToken],
+    index: [TokenBlock],
+    mapped: [blood.TextSpan],
+    a: [blood.SurfaceItem],
+    b: [blood.SurfaceItem],
+) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    for i in 0..a.len {
+        if std.EnumTag.tag(a[i].kind) != std.EnumTag.tag(b[i].kind)
+            || !same_span(ts, index, mapped, a[i].span, b[i].span)
+        {
+            return false
+        }
+    }
+    true
+}
+
+/// Start offsets bind right and ends bind left, even when formerly adjacent
+/// tokens separate. Empty blocks and implicit tails point at the closing brace.
+priv fn same_span(
+    ts: [blood.SourceToken],
+    index: [TokenBlock],
+    mapped: [blood.TextSpan],
+    a: blood.TextSpan,
+    b: blood.TextSpan,
+) -> bool {
+    let start = token_at(index, a.lo)
+    // A synthetic node can also be anchored at the end of its operand
+    // (e.g. the parser's inclusive bound for 0..=n).
+    if a.lo == a.hi
+        && start > 0
+        && ts[start - 1].span.hi == a.lo
+        && mapped[start - 1].hi == b.lo
+    {
+        return b.lo == b.hi
+    }
+    let first =
+        if ts[start].span.lo > a.lo && start > 0 { start - 1 } else { start }
+    if a.lo < ts[first].span.lo
+        || mapped[first].lo + (a.lo - ts[first].span.lo) != b.lo
+    {
+        return false
+    }
+    if a.lo == a.hi {
+        return b.lo == b.hi
+    }
+    let end = token_at(index, a.hi)
+    if end > 0
+        && ts[end - 1].span.hi >= a.hi
+        && mapped[end - 1].lo + (a.hi - ts[end - 1].span.lo) == b.hi
+    {
+        return true
+    }
+    ts[end].span.lo == a.hi && mapped[end].lo == b.hi
+}

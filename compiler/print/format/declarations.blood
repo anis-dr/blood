@@ -1,0 +1,241 @@
+namespace blood.print
+
+priv fn declaration_start(ts: [blood.SourceToken], first: u64) -> u64 {
+    let at = first
+    while at > 0 && ts[at - 1].kind is .Doc {
+        at -= 1
+    }
+    at
+}
+
+/// An opt-out applies to the next declaration only. Inspect the preceding
+/// physical line inside a lexer gap, never a token or a trailing comment.
+priv fn skip_declaration(
+    src: str,
+    ts: [blood.SourceToken],
+    first: u64,
+) -> bool {
+    let end = item_indent(src, ts[first].span.lo.to_u64())
+    if end == 0 || (src.byte(end - 1) != '\n' && src.byte(end - 1) != '\r') {
+        return false
+    }
+    end -= 1
+    if end > 0 && src.byte(end) == '\n' && src.byte(end - 1) == '\r' {
+        end -= 1
+    }
+    let floor = if first == 0 {
+        blood.lex_script_start(src)
+    } else {
+        ts[first - 1].span.hi.to_u64()
+    }
+    let start = end
+    while start > floor
+        && src.byte(start - 1) != '\n'
+        && src.byte(start - 1) != '\r'
+    {
+        start -= 1
+    }
+    if start == floor && first > 0 {
+        return false
+    }
+    src[start..end].trim_view() == "// fmt: skip"
+}
+
+priv fn separate_items(a: blood.SurfaceItem, b: blood.SurfaceItem) -> bool {
+    !(
+        a.kind is .Const && b.kind is .Const
+            || a.kind is .Alias && b.kind is .Alias
+    )
+}
+
+priv fn mark_declarations(
+    src: str,
+    index: [TokenBlock],
+    ts: [blood.SourceToken],
+    tree: blood.Surface,
+    mut nodes: Vec<DocToken>,
+) -> Vec<(u64, u64)> {
+    let skips: Vec<(u64, u64)> = []
+    for i in 0..tree.items.len() {
+        let item = tree.items[i]
+        let first = declaration_start(ts, token_at(index, item.span.lo))
+        if first > 0
+            && (
+                i == 0
+                    || ts[first - 1].span.hi > tree.items[i - 1].span.hi
+                    || separate_items(tree.items[i - 1], item)
+            )
+        {
+            nodes[first].paragraph = true
+            nodes[first].gap = .Hard
+        }
+        if skip_declaration(src, ts, first) {
+            skips.push((first, token_at(index, item.span.hi)))
+        }
+    }
+    for scope in tree.scopes {
+        let first = declaration_start(ts, token_at(index, scope.span.lo))
+        if first > 0 {
+            nodes[first].paragraph = true;
+            nodes[first].gap = .Hard
+        }
+    }
+    skips
+}
+
+priv fn mark_attrs(
+    index: [TokenBlock],
+    mut nodes: Vec<DocToken>,
+    attrs: [blood.SurfaceAttr],
+) {
+    for attr in attrs {
+        nodes[token_at(index, attr.span.hi)].after_attr = true
+    }
+}
+
+priv fn mark_fields(
+    index: [TokenBlock],
+    mut nodes: Vec<DocToken>,
+    open: u64,
+    fields: [blood.SurfaceField],
+) {
+    nodes[open].kind = .Record
+    for field in fields {
+        if !field.attrs.is_empty() {
+            nodes[open].reason = .Required
+            mark_attrs(index, mut nodes, field.attrs)
+        }
+        let after = token_at(index, field.span.hi)
+        if after > 0 {
+            nodes[after - 1].field_end = true
+        }
+    }
+}
+
+priv fn mark_items(
+    index: [TokenBlock],
+    ts: [blood.SourceToken],
+    tree: blood.Surface,
+    items: [blood.SurfaceItem],
+    mut nodes: Vec<DocToken>,
+    mut groups: Vec<LayoutGroup>,
+) {
+    for item in items {
+        let start = token_at(
+            index,
+            if item.head > item.span.lo { item.head } else { item.span.lo },
+        )
+        let open =
+            ending_group(ts, nodes, token_at(index, item.span.hi), .RBrace)
+        let first = token_at(index, item.span.lo)
+        if first > 0 {
+            nodes[first].gap = .Hard
+        }
+        let name_end = token_at(index, item.name_span.hi)
+        match item.kind {
+            .Fn { ret, .. } | .Sig { ret, .. } => {
+                let after = if ret is .Some(id) {
+                    token_at(index, tree.types[id.index()].span.hi)
+                } else {
+                    name_end
+                }
+                let stop = open
+                if stop + 1 == ts.len {
+                    stop = token_at(index, item.span.hi)
+                }
+                for contract in item.contracts {
+                    let cond = token_at(
+                        index,
+                        tree.exprs[contract.cond.index()].span.lo,
+                    )
+                    if cond > 0 {
+                        nodes[cond - 1].clause = true
+                        if cond - 1 < stop {
+                            stop = cond - 1
+                        }
+                    }
+                }
+                mark_header(ts, mut nodes, name_end, stop, after)
+            }
+            .Trait | .Impl => {
+                if open + 1 < ts.len {
+                    nest_group(mut groups, mut nodes, start, open, .Header)
+                }
+            }
+            .Layer => mark_header(ts, mut nodes, name_end, open, name_end),
+            .Test { guard, .. } => {
+                if guard is .Some(id) {
+                    let cond = token_at(index, tree.exprs[id.index()].span.lo)
+                    if cond > 0 {
+                        nodes[cond - 1].clause = true
+                    }
+                }
+            }
+            .Service if open + 1 < ts.len => {
+                nest_group(mut groups, mut nodes, start, open, .Header)
+            }
+            _ => (),
+        }
+        match item.kind {
+            .Fn { params, .. }
+                | .Sig { params, .. }
+                | .Test { params, .. }
+                | .Layer { params, .. } => {
+                for param in params {
+                    mark_attrs(index, mut nodes, param.attrs)
+                }
+            }
+            _ => (),
+        }
+        for attr in item.attrs {
+            let after = token_at(index, attr.span.hi)
+            if !(item.kind is .DerivedImpl) {
+                nodes[after].gap = .Hard
+            }
+        }
+        match item.kind {
+            .Bundle => {
+                nodes[open].kind = .Row
+            }
+            .Struct { fields } => mark_fields(index, mut nodes, open, fields),
+            .Enum { variants } => {
+                nodes[open].kind = .Arms
+                for variant in variants {
+                    mark_attrs(index, mut nodes, variant.attrs)
+                    let end = token_at(index, variant.span.hi)
+                    let group = ending_group(ts, nodes, end, .RBrace)
+                    if group + 1 < ts.len {
+                        mark_fields(index, mut nodes, group, variant.fields)
+                    } else {
+                        let args = ending_group(ts, nodes, end, .RParen)
+                        if args + 1 < ts.len {
+                            nodes[args].kind = .Call
+                        }
+                    }
+                    if end > 0 {
+                        nodes[end - 1].field_end = true
+                    }
+                }
+            }
+            .Impl | .Trait | .Service => {
+                nodes[open].kind = .Block
+            }
+            .Fn | .Layer | .Test => {
+                nodes[open].kind = .Block
+                if open + 1 < ts.len {
+                    nest_group(mut groups, mut nodes, start, open, .Header)
+                }
+            }
+            .Sig => {
+                nest_group(
+                    mut groups,
+                    mut nodes,
+                    start,
+                    token_at(index, item.span.hi),
+                    .Header,
+                )
+            }
+            _ => (),
+        }
+    }
+}

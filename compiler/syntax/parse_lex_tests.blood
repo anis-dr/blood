@@ -413,3 +413,37 @@ test "lex_integer rejects float suffixes and values exceeding their integer suff
         assert try { let _ = lex_integer(bad, 0u32)?; false } catch { Rejected { .. } => true }
     }
 }
+
+test "parse_with_tokens retains the lexer stream through doc routing, moved text and split angles" {
+    let name = "an_identifier_longer_than_inline_storage"
+    let src = "/// first\r\n/// second 🩸\r\nfn $name(xs: Vec<Vec<u64>>) {\n  // ordinary comment\n  show(\"$name\")\n}\n"
+    for input in [src.clone(), "#!/usr/bin/env blood\n$src", "  /// docs\nstruct S {\n/// field\nx: u64\n}", ""] {
+        let (tree, ts) = parse_with_tokens(input)?
+        let lexed = parse_lex(input)?
+        assert ts.len() == lexed.len()
+        for i in 0..ts.len() {
+            assert ts[i].kind == lexed[i].kind
+            assert ts[i].newline == lexed[i].newline
+            assert ts[i].span.lo == lexed[i].span.lo && ts[i].span.hi == lexed[i].span.hi
+        }
+        let original = parse(input)?
+        assert tree.docs.len() == original.docs.len()
+        for i in 0..tree.docs.len() {
+            assert tree.docs[i].text == original.docs[i].text
+            assert tree.docs[i].target == original.docs[i].target
+        }
+    }
+}
+
+test "retained source tokens distinguish separators and type angles from lookahead and shifts" {
+    let src = "fn f(){let x: Vec<Vec<u8>> = a\napply(x\n-1,\n2)\n[x >> 1]}"
+    let (_, ts) = parse_with_tokens(src)?
+    let separators: Vec<str> = []
+    let angles = 0u64
+    for t in ts {
+        if t.separator { separators.push(src[t.span.lo.to_u64()..t.span.hi.to_u64()].clone()) }
+        angles += t.angles.to_u64()
+    }
+    assert separators == ["apply", "-", "["]
+    assert angles == 4
+}

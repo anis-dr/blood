@@ -31,6 +31,7 @@ priv fn opens_close_angle(p: Punct) -> bool { p is Punct.Gt || p is Punct.Shr ||
 /// type parser takes that byte and keeps the rest on the cursor as `angle_tail`, so the token
 /// stream itself is never rewritten and a later re-read still sees the source as it was.
 pub fn type_gt(mut c: ParseCursor) fails { Rejected } {
+    let second = c.angle_tail is .Some
     let rest: Option<Punct> = match peek_kind(c) { Tok.Punct { p } => close_angle_tail(p), _ => Option.None };
     if rest is Option.Some(tail) {
         let sp = peek_span(c); let mid = sp.lo + 1;
@@ -38,6 +39,7 @@ pub fn type_gt(mut c: ParseCursor) fails { Rejected } {
         c.last_hi = mid
         c.angle_tail = Option.Some(AngleTail { p: tail, span: TextSpan { lo: mid, hi: sp.hi } });
     } else { expect_punct(mut c, Punct.Gt)? };
+    c.tokens[c.pos - 1].angles = if second { 2 } else { 1 }
     if c.generic_depth > 0 { c.generic_depth = c.generic_depth - 1 }
 }
 
@@ -49,7 +51,10 @@ pub fn type_close_follows(c: ParseCursor) -> bool {
 
 /// Open one type-argument list, owing its closing angle to `type_gt`.
 @inline
-pub fn open_generics(mut c: ParseCursor) { c.generic_depth = c.generic_depth + 1 }
+pub fn open_generics(mut c: ParseCursor) {
+    c.tokens[c.pos - 1].angles = 1
+    c.generic_depth = c.generic_depth + 1
+}
 
 /// `A, mut B` up to and including `close`, each input with its binder.
 priv fn type_inputs(mut c: ParseCursor, mut tree: Surface, close: Punct) -> Vec<SurfaceTypeArg> fails { Rejected } {
@@ -331,7 +336,7 @@ priv fn parse_type_atom(mut c: ParseCursor, mut tree: Surface) -> SurfaceTyId fa
             } else {
                 let items: Vec<SurfaceTyId> = [first];
                 while !eat_punct(mut c, Punct.RParen) {
-                    if !eat_punct(mut c, Punct.Comma) && !peek_newline(c) { fail parse_gap(peek_lo(c), "expected tuple separator") };
+                    if !eat_punct(mut c, Punct.Comma) && !newline_separator(mut c) { fail parse_gap(peek_lo(c), "expected tuple separator") };
                     if !at_punct(c, Punct.RParen) { items.push(parse_type(mut c, mut tree)?) };
                 };
                 SurfaceTypeKind.Tuple { items }
