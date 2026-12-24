@@ -77,7 +77,7 @@ test "eval-dx: new projects pass fmt check without an initial rewrite" {
         let long = std.text.repeat("a", 90)
         let cases: Vec<Vec<str>> = [["new", "$root/app"], ["new", "$root/lib", "--lib", "--name", long.clone()], ["new", "$root/ws", "--workspace"]]
         for args in cases {
-            let result = new_cli_run(args.clone(), "$root/store")
+            let result = new_cli_run(args, "$root/store")
             assert result.code == 0
         }
         assert exec_fmt(.Files { paths: [root.clone()], mode: .Check }) == ("", 0u8)
