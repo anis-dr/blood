@@ -136,7 +136,7 @@ No stutter (`csv.parse`), `Owner.Companion`, `Error`/`Owner.Error`/`FooError`, `
 | Question | Command (`blood [--db DIR] [--store-branch NAME] ...`) |
 |---|---|
 | Start, learn, inspect | `new [PATH] [--name PKG] [--lib \| --workspace]` / `guide [topic\|list]` / `show [--sig \| --docs \| --callers \| --expanded] SYM...` |
-| Bind and check the checkout | `load DIR` |
+| Load and check | `load DIR` |
 | Format (4 spaces, soft 80, 16 MiB) | `fmt [--check] [--diff] PATH...` `fmt [--stdin-filepath PATH] -` `fmt --print-config` `fmt --fragment -`. Check/diff exit 1 on edits, 2 on error. |
 | Types, ownership and lints | `check [PATH\|SYM...]` / `lint [--fix [--dry-run]] [--dead [--entry NAME]...] [NAME\|FILE...]` |
 | Signatures and structure | `map [PATH\|GLOB...] [--sig] [--docs] [--all] [--deps] [--outline] [--kind fn\|type\|trait\|impl\|test]` |

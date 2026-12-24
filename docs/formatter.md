@@ -65,29 +65,6 @@ The finite model checks the real push, pop and gap decisions against a sequence 
 frames with three possible endpoints. Only an exhausted graph counts as proved. The seeded tests
 sample other depths, source forms and widths. Neither result proves the entire formatter correct.
 
-## Mutation testing
-
-The [formatter mutation check](../.github/workflows/format-mutations.yml) runs weekly and
-on manual dispatch. To run it locally from the repository root, use the installed Blood
-compiler with its bundled standard library. Point `BLOOD` at a [local build](compiler-workflow.md#the-loop)
-from this checkout.
-
-```sh
-BLOOD_JOBS=3 BLOOD=/tmp/blood-dev blood run --dev tools/format-mutations.blood
-```
-
-The [tool](../tools/format-mutations.blood) uses Git and tar to unpack **committed HEAD**
-into a temporary directory. It runs the formatter tests with a private store and verdict
-caching disabled, applies each of 27 changes separately, then checks the restored source.
-Each replacement must match exactly once. When a rule changes, update its replacement
-to keep testing the same fault.
-
-Only a test failure in a complete run of the baseline selection counts as a kill.
-If all tests pass for a mutation, the tool reports a survivor and exits 1 after the
-campaign. Invalid runs stop with exit 2. Check for a stale match, a failed baseline,
-a compiler refusal, a missing or skipped test, a crash or a timeout before interpreting
-the result. This sample checks specific rules and does not measure overall coverage.
-
 ## Layout work
 
 To compare layout work on identical inputs, save the files and their absolute paths once and
