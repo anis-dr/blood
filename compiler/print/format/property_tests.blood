@@ -8,7 +8,7 @@ pub struct FormatExample {
     pub expected: str
 }
 
-pub const FORMAT_FAMILIES: u64 = 18
+pub const FORMAT_FAMILIES: u64 = 21
 
 pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
     let gap = if t.bool() { "   " } else { "\t" }
@@ -102,6 +102,41 @@ pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
                 else { "draw(\n        $name,\n        $n,\n    ) { v => paint(v) }" }
             ("draw($name,$n){v=>paint(v)}", body)
         }
+        18 => {
+            // Compose at safe boundaries. Keep the dot and the generic
+            // opener attached and vary the gaps inside each new group.
+            let expr = "x"
+            let flat = "x"
+            for i in 0..(1 + t.pick(3)) {
+                let pad = if t.bool() { gap } else { "" }
+                match t.pick(3) {
+                    0 => {
+                        expr = "id<T>($pad$expr,)"
+                        flat = "id<T>($flat)"
+                    }
+                    1 => {
+                        expr = "[$expr,$pad$i][0]"
+                        flat = "[$flat, $i][0]"
+                    }
+                    _ => {
+                        expr = "($expr$pad*$i)"
+                        flat = "($flat * $i)"
+                    }
+                }
+            }
+            let input = "fn f<T>(xs:Vec<T>)->T needs {S} fails {E}{\n$gap$note\nxs.map{x=>zip<T>(x,|y|y+$expr)}}\n"
+            let expected = "fn f<T>(xs: Vec<T>) -> T\n    needs { S }\n    fails { E }\n{\n    $note\n    xs.map { x => zip<T>(x, |y| y + $flat) }\n}\n"
+            return FormatExample { path, input: input.replace("\n", eol), expected: expected.replace("\n", eol) }
+        }
+        19 => {
+            let literal = "\"\"\"\n  ${gap}界$n  \n  \"\"\""
+            ("send(key,$gap$note\n$literal)", "send(\n        key, $note\n        $literal,\n    )")
+        }
+        20 => {
+            let head = if t.bool() { "assert" } else { "fail" }
+            let variant = if t.bool() { "Some" } else { "Bad" }
+            ("$head.$variant;$gap$head$gap.$variant", "$head.$variant;\n    $head .$variant")
+        }
         _ => {
             // 'g(', ', ', quoted double-cell scalar, ')' cost nine cells.
             let depth = t.pick(4)
@@ -167,7 +202,17 @@ priv fn agrees(example: FormatExample) -> bool {
         else { example.input.replace(",", ",  ").replace("{", "{\t").replace("(", "( ") }
     if alt == example.input { return false }
     let spaced = format_document(alt, kind) ?? return false
-    stable == first && spaced == first
+    if stable != first || spaced != first { return false }
+    // Every production ends in a required brace. An editor may see the
+    // preceding prefix before the user types the closer.
+    let broken = example.incomplete()
+    if (try parse_source(broken, kind)).is_ok() { return false }
+    (try format_document(broken, kind)).is_err()
+}
+
+pub fn FormatExample.incomplete(example: FormatExample) -> str {
+    let src = example.input.trim_end_view()
+    src[0..src.len() - 1].clone()
 }
 
 test "format generated grammar covers every production and line ending" {
@@ -182,7 +227,11 @@ test "format generated grammar covers every production and line ending" {
 
 test "format grammar differential" (seed: u64) {
     // Both postfixes of an if/else ladder, then a nested 81-cell call.
-    let pinned: Vec<str> = ["bt1_6_format_1_0_0_0_0_0", "bt1_6_format_2_0_1_1_0_1", "bt1_6_format_3_11_0_0_0_2_2"]
+    let pinned: Vec<str> = [
+        "bt1_6_format_1_0_0_0_0_0", "bt1_6_format_2_0_1_1_0_1", "bt1_6_format_3_11_0_0_0_2_2",
+        // Minimized CRLF case with a tab in the multiline string.
+        "bt1_6_format_7267508590720539775_19_0_0_0",
+    ]
     let proof = verify.check(name: "format", seed: seed, trials: 32, shrink_replays: 256, regress: pinned) { mut t =>
         let family = t.pick(FORMAT_FAMILIES)
         let eol = if t.bool() { "\n" } else { "\r\n" }
@@ -191,7 +240,7 @@ test "format grammar differential" (seed: u64) {
         agrees(sample)
     }
     proof.assert_ok()
-    assert proof is .Sampled { accepted: 35, rejected: 0, masked: 0 }
+    assert proof is .Sampled { accepted: 36, rejected: 0, masked: 0 }
 }
 
 test "format oracle catches a lost comment and an unmeasured line suffix" {

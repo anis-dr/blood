@@ -237,6 +237,15 @@ test "format generated unsaved buffers agree with the CLI and complete item rang
                 let edits = formatting_edits(doc, enc, .Some(lsp_test_range(0, 1, 0, 2)))
                 assert edits.len() == 1
                 assert apply_ranged_change(doc.text, doc.index, edits[0].range, edits[0].new_text, enc)? == sample.expected
+                if sample.path != "a.blood" { continue }
+                let prefix = "fn before( ){\"🩸\"}$eol$eol"
+                let suffix = "${eol}fn after( ){2}"
+                let src = "$prefix${sample.input}$suffix"
+                let middle = OpenDoc { uri: doc.uri.clone(), language_id: "blood", version: 2, text: src.clone(), index: LineIndex.build(src) }
+                let only = formatting_edits(middle, enc, .Some(lsp_test_range(2, 1, 2, 2)))
+                assert only.len() == 1
+                let changed = apply_ranged_change(src, middle.index, only[0].range, only[0].new_text, enc)?
+                assert changed == "$prefix${sample.expected}$suffix"
             }
         }
     }

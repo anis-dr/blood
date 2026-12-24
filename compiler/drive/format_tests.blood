@@ -433,3 +433,37 @@ test "fmt check and diff attempt no writes on success, pending edits or errors" 
         assert std.sys.Fs.list(dir)?.len() == 3
     }
 }
+
+test "fmt refuses incomplete generated files without writing or editing the live buffer" {
+    provide { std.sys.MemFs, std.os.Libc, PosixCheckoutPublish } {
+        let cwd = provide { std.sys.FsSys } { std.sys.cwd()? }
+        std.sys.Fs.make_dir_all(cwd)?
+        let t = std.tape.fresh(1166)
+        let calls = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex<u64>(move calls)
+        let selection = blood.lsp.Range { start: blood.lsp.Position { line: 0, character: 1 }, end: blood.lsp.Position { line: 0, character: 2 } }
+        for family in 0..blood.print.FORMAT_FAMILIES {
+            let eol = if t.bool() { "\n" } else { "\r\n" }
+            let sample = blood.print.format_example(mut t, family, eol)
+            let path = std.path.join(cwd, sample.path)
+            let prefix = sample.incomplete()
+            for broken in [prefix.clone(), "$prefix\"unterminated", "$prefix)"] {
+                std.sys.write_text(path, broken)?
+                let doc = lt_doc(blood.lsp.path_to_uri(path)?, 1, broken.clone())
+                let observed = calls.share()
+                provide { FmtReadOnly(move observed) } {
+                    let buffer = fmt_resolve_buffer(.File { path: path.clone() })
+                    for mode in [FmtMode.Write, .Check, .Diff] {
+                        let (error, code) = fmt_paths([path.clone()], mode)
+                        assert code == 2 && error.contains(sample.path) && !error.contains("--- a/")
+                        assert fmt_stdin(buffer, broken, mode, false).1 == 2
+                    }
+                    assert lsp_format_edits(doc, .Utf16, .None).is_empty()
+                    assert lsp_format_edits(doc, .Utf16, .Some(selection)).is_empty()
+                }
+                assert std.sys.Fs.read_text(path)? == broken
+            }
+        }
+        assert std.sync.Shared.with_mutex<u64, u64>(calls, |mut n: u64| -> u64 { n }) == 0
+    }
+}

@@ -969,3 +969,41 @@ test "format verification rejects a renamed argument with identical spans" {
     let (b, next) = parse_source(out, .File)?
     assert !same_syntax(src, ts, token_index(ts), a, out, next, [], b)
 }
+
+test "format keeps small expressions inline through nested binders and effects" {
+    assert_format("fn f(){let z=if ok{a+b}else{c};let v=xs.map{x=>x+1}}",
+        "fn f() {\n    let z = if ok { a + b } else { c };\n    let v = xs.map { x => x + 1 }\n}")?
+    assert_format("fn f<T>(xs:Vec<T>)->T needs {S} fails {E}{xs.map{x=>use_it<T>(x,|y|y+1)}}",
+        "fn f<T>(xs: Vec<T>) -> T\n    needs { S }\n    fails { E }\n{\n    xs.map { x => use_it<T>(x, |y| y + 1) }\n}")?
+}
+
+test "format distinguishes fail and assert receivers, operands and separate statements" {
+    let input = "fn f(){assert.Some;assert\t.Some;fail.NotFound;fail  .NotFound}"
+    let want = "fn f() {\n    assert.Some;\n    assert .Some;\n    fail.NotFound;\n    fail .NotFound\n}"
+    assert_format(input, want)?
+    let tree = blood.parse(format_source(input)?)?
+    let fields = 0u64
+    let variants = 0u64
+    for expr in tree.exprs {
+        if expr.kind is .Field { fields += 1 }
+        if expr.kind is .ImplicitVariant { variants += 1 }
+    }
+    assert fields == 2 && variants == 2
+    assert_format("fn f(){assert // hold\n.Some(1)\nfail\n.Bad}",
+        "fn f() {\n    assert // hold\n    .Some(1)\n    fail\n    .Bad\n}")?
+}
+
+test "format counts combining marks and wide characters on both sides of a call" {
+    // Inline widths include indentation, the closing parenthesis and the comment.
+    let a = "    pair(\"é界\", xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) // 🩸"
+    let b = "    pair(\"é界\", xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) // 🩸"
+    let c = "    pair(\"é界\", xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) // 🩸"
+    assert std.text.str_width(a) == 79 && std.text.str_width(b) == 80 && std.text.str_width(c) == 81
+    assert_format("fn f(){\n$a\n$b\n$c\n}",
+        "fn f() {\n$a\n$b\n    pair(\n        \"é界\",\n        xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx,\n    ) // 🩸\n}")?
+}
+
+test "format moves a multiline argument without changing its contents or neighboring comment" {
+    assert_format("fn f(){send(key,// label\n\"\"\"\n  界  \n  // text, not trivia\n  \"\"\")}",
+        "fn f() {\n    send(\n        key, // label\n        \"\"\"\n  界  \n  // text, not trivia\n  \"\"\",\n    )\n}")?
+}

@@ -36,3 +36,15 @@ test "format work counts" {
         std.sys.Stdio.write_out("files=$files passes=$passes extra=$extra visits=$visits evaluations=$groups allocs=$allocs bytes=$bytes\n")?
     }
 }
+
+/// Adding a short call contributes six tokens and one group. Each pass
+/// also visits the seven tokens of the enclosing function, including EOF.
+test "format visits each token once per pass as the number of sibling calls grows" {
+    for count in [1u64, 8u64, 64u64] {
+        let calls = std.text.repeat("g(1,2)\n", count)
+        let result = format_bounded("fn f(){$calls}", FORMAT_MAX_BYTES, .File)?
+        assert result.work.passes == 2
+        assert result.work.visits == 2 * (7 + 6 * count)
+        assert result.work.evaluations == 2 * (3 + count)
+    }
+}

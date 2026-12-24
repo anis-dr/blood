@@ -179,3 +179,59 @@ test "format gaps preserve blank lines only at selected breaks" {
         assert stack.is_empty() && depth == 0
     }
 }
+
+/// Enumerate both optional commas around a nested call at each comment
+/// position. The selected declaration sits between two unformatted siblings.
+test "format exhausts nested comment ownership, comma edits and range stabilization" {
+    let cases = 0u64
+    for eol in ["\n", "\r\n"] {
+        for inner in ["", ","] {
+            for outer in ["", ","] {
+                for placement in 0..4 {
+                    let head = ["", "// note\n", "\n// note\n", ""][placement]
+                    let tail = if placement == 3 { "\n// note\n" } else { "" }
+                    let raw = "fn f(){\nouter(${head}inner(a$inner),b$outer$tail)}".replace("\n", eol)
+                    let body = match placement {
+                        0 => "outer(inner(a), b)"
+                        1 => "outer( // note\n        inner(a),\n        b,\n    )"
+                        2 => "outer(\n        // note\n        inner(a),\n        b,\n    )"
+                        _ => "outer(\n        inner(a),\n        b,\n        // note\n    )"
+                    }
+                    let want = "fn f() {\n    $body\n}".replace("\n", eol)
+                    let (tree, ts) = parse_source(raw, .File)?
+                    let doc = document(raw, token_index(ts), ts, tree)
+                    if placement == 0 { assert doc.comments.is_empty() }
+                    else {
+                        assert doc.comments.len() == 1
+                        let note = doc.comments[0]
+                        let span = ts[note.owner.to_u64()].span
+                        let owner = raw[span.lo.to_u64()..span.hi.to_u64()]
+                        if placement == 1 { assert note.attachment is .Trailing && owner == "(" }
+                        if placement == 2 { assert note.attachment is .Leading && owner == "inner" }
+                        if placement == 3 { assert note.attachment is .Dangling && owner == "(" }
+                    }
+                    let layout = resolve_layout(raw, ts, doc)?
+                    let removed = 0u64
+                    let appended = 0u64
+                    for edit in layout.commas {
+                        if edit.remove { removed += 1 } else { appended += 1 }
+                    }
+                    let inner_drop = if inner == "," { 1u64 } else { 0u64 }
+                    assert removed == inner_drop + (if placement == 0 && outer == "," { 1 } else { 0 })
+                    assert appended == (if placement != 0 && outer == "" { 1 } else { 0 })
+                    let result = format_bounded(raw, FORMAT_MAX_BYTES, .File)?
+                    assert result.text == "$want$eol" && result.work.passes == 2
+                    let prefix = "fn left( ){1}$eol$eol"
+                    let suffix = "$eol${eol}fn right( ){2}"
+                    let at = prefix.len() + 1
+                    let edit = format_items("$prefix$raw$suffix", at, at + 1)?
+                    assert edit is .Some((span, text)) && span.lo.to_u64() == prefix.len()
+                        && span.hi.to_u64() == prefix.len() + raw.len() && text == want
+                    assert format_items("$prefix$want$suffix", at, at + 1)? is .None
+                    cases += 1
+                }
+            }
+        }
+    }
+    assert cases == 32
+}
