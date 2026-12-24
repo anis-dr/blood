@@ -63,7 +63,7 @@ The finite model exhausts the stack and gap decisions for up to three frames and
 endpoints. The seeded tests sample larger inputs.
 
 To compare example behavior, make two fresh snapshots as in
-[`check-examples`](../skills/blood/check-examples), each with its own empty store.
+[`bdev check-examples`](../apps/bdev/skill/check_examples.blood), each with its own empty store.
 In one snapshot run `blood fmt examples/src && blood fmt --check examples/src`.
 In both, run `blood check examples/src` and
 `BLOOD_NO_VERDICT_CACHE=1 blood --json test examples/src` with the same release compiler.

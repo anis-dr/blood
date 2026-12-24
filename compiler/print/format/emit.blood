@@ -1,10 +1,12 @@
 namespace blood.print
 
-priv fn emit_space(mut out: SourceLayout, gap: Whitespace, eol: str) fails { blood.Rejected } {
+priv fn emit_space(mut out: SourceLayout, gap: Whitespace, eol: str)
+    fails { blood.Rejected }
+{
     match gap {
-        .Tight => ()
-        .Space => push_source(mut out, 0, " ")?
-        .Line => push_source(mut out, 0, eol)?
+        .Tight => (),
+        .Space => push_source(mut out, 0, " ")?,
+        .Line => push_source(mut out, 0, eol)?,
         .Blank => {
             push_source(mut out, 0, eol)?
             push_source(mut out, 0, eol)?
@@ -14,7 +16,9 @@ priv fn emit_space(mut out: SourceLayout, gap: Whitespace, eol: str) fails { blo
 
 /// Strip only the prefix the parser ignores. Preserve all Markdown content,
 /// including indented examples, lists, hard breaks and empty paragraphs.
-priv fn push_doc(mut out: SourceLayout, depth: u64, raw: str) fails { blood.Rejected } {
+priv fn push_doc(mut out: SourceLayout, depth: u64, raw: str)
+    fails { blood.Rejected }
+{
     let content = blood.doc_line_content(raw)
     if content.is_empty() {
         push_source(mut out, depth, "///")?
@@ -25,15 +29,32 @@ priv fn push_doc(mut out: SourceLayout, depth: u64, raw: str) fails { blood.Reje
 }
 
 /// Emit the resolved operations without making new layout choices.
-priv fn emit_layout(src: str, move layout: Layout, limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
-    let out = SourceLayout { text: std.text.with_capacity(src.len()), limit, work: layout.work, commas: move layout.commas }
+priv fn emit_layout(
+    src: str,
+    move layout: Layout,
+    limit: u64,
+    eol: str,
+) -> SourceLayout
+    fails { blood.Rejected }
+{
+    let out = SourceLayout {
+        text: std.text.with_capacity(src.len()),
+        limit,
+        work: layout.work,
+        commas: move layout.commas,
+    }
     push_source(mut out, 0, src[0..layout.start])?
     for op in layout.ops {
         emit_space(mut out, op.before, eol)?
         let raw = src[op.span.lo.to_u64()..op.span.hi.to_u64()]
-        if op.doc { push_doc(mut out, op.indent.to_u64(), raw)? }
-        else { push_source(mut out, op.indent.to_u64(), raw)? }
-        if op.append_comma { push_source(mut out, 0, ",")? }
+        if op.doc {
+            push_doc(mut out, op.indent.to_u64(), raw)?
+        } else {
+            push_source(mut out, op.indent.to_u64(), raw)?
+        }
+        if op.append_comma {
+            push_source(mut out, 0, ",")?
+        }
     }
     out
 }

@@ -8,8 +8,9 @@ Syntax grammars and editor extensions for Blood.
 | --- | --- |
 | `editors/tree-sitter/` | Tree-sitter grammar (`grammar.js`), hand-written external scanner (`src/scanner.c`), and queries (`queries/*.scm`). Generated parser artifacts (`src/parser.c`, ABI 15) live in [`anomalyco/tree-sitter-blood`](https://github.com/anomalyco/tree-sitter-blood). |
 | `editors/textmate/` | TextMate grammar (`source.blood` in `blood.tmLanguage.json`), `language-configuration.json`, VS Code extension manifest (`package.json`), `README.md`, and `LICENSE`. |
+| `editors/sublime/` | Sublime Text XML plist grammar (`blood.tmLanguage`, generated from `editors/textmate/blood.tmLanguage.json` with `fileTypes: ["blood"]`) and `README.md`. |
 | `editors/zed/` | Zed extension (`extension.toml`) and language configuration (`languages/blood/`). The `*.scm` query files are plain byte-identical copies of `editors/tree-sitter/queries/`. |
-| `editors/nvim/` | Neovim filetype detection (`ftdetect/blood.lua`) and `nvim-treesitter` setup instructions (`README.md`). |
+| `editors/nvim/` | Neovim filetype detection (`ftdetect/blood.lua`), `nvim-treesitter`, and `blood lsp` setup instructions (`README.md`). |
 
 ## Tree-sitter
 
@@ -44,6 +45,10 @@ diff -ru editors/tree-sitter/queries/ editors/zed/languages/blood/ --exclude=con
 
 See [editors/textmate/README.md](./textmate/README.md) for local symlink and `.vsix` packaging instructions (`bunx @vscode/vsce package`).
 
+## Sublime Text
+
+`editors/sublime/blood.tmLanguage` is a legacy `.tmLanguage` XML plist derived from `editors/textmate/blood.tmLanguage.json` with `fileTypes: ["blood"]` (checked for drift by `compiler/syntax/editor_drift_tests.blood`). See [editors/sublime/README.md](./sublime/README.md) for installation and regeneration steps.
+
 ## Zed
 
 `editors/zed/extension.toml` points `[grammars.blood]` at `https://github.com/anomalyco/tree-sitter-blood`, which holds the generated `src/parser.c` at its repository root. For formatting, merge [the Blood settings](./zed/settings.json) into your Zed settings and put the new `blood` binary on PATH. **Format Document** passes the buffer on stdin and its path via `--stdin-filepath {buffer_path}`. Zed supplies `Untitled` for an unnamed buffer, so the formatter infers the grammar. These settings also work with format on save.
@@ -71,4 +76,4 @@ for named files on each formatting request.
 
 ## Neovim
 
-See [editors/nvim/README.md](./nvim/README.md) for the bundled `blood lsp` configuration, filetype detection (`ftdetect/blood.lua`) and `nvim-treesitter` registration.
+See [editors/nvim/README.md](./nvim/README.md) for filetype detection (`ftdetect/blood.lua`), `nvim-treesitter` registration, and `blood lsp` setup.

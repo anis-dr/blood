@@ -2,26 +2,45 @@ namespace blood.print
 
 @derive(Copy, Eq)
 priv struct Frame {
-    priv kind: GroupKind
-    priv end: u32
-    priv expanded: bool = false
-    priv continued: bool = false
+    priv kind: GroupKind,
+    priv end: u32,
+    priv expanded: bool = false,
+    priv continued: bool = false,
 }
 
 /// A delimiter closes after all expression groups ending at its token.
 /// A compact wrapper contributes no indentation.
-priv fn enter_group(mut stack: Vec<Frame>, mut depth: u64, frame: Frame) -> bool {
-    if !stack.is_empty() && stack[stack.len() - 1].end < frame.end { return false }
-    if frame.kind is .Delimited && frame.expanded { depth += 1 }
+priv fn enter_group(
+    mut stack: Vec<Frame>,
+    mut depth: u64,
+    frame: Frame,
+) -> bool {
+    if !stack.is_empty() && stack[stack.len() - 1].end < frame.end {
+        return false
+    }
+    if frame.kind is .Delimited && frame.expanded {
+        depth += 1
+    }
     stack.push(frame)
     true
 }
 
-priv fn leave_group(mut stack: Vec<Frame>, mut depth: u64, at: u64, delimiter: bool) -> Option<Frame> {
-    if stack.is_empty() { return .None }
+priv fn leave_group(
+    mut stack: Vec<Frame>,
+    mut depth: u64,
+    at: u64,
+    delimiter: bool,
+) -> Option<Frame> {
+    if stack.is_empty() {
+        return .None
+    }
     let frame = stack[stack.len() - 1]
-    if (frame.kind is .Delimited) != delimiter || frame.end.to_u64() != at { return .None }
-    if delimiter && frame.expanded { depth -= 1 }
+    if (frame.kind is .Delimited) != delimiter || frame.end.to_u64() != at {
+        return .None
+    }
+    if delimiter && frame.expanded {
+        depth -= 1
+    }
     stack.truncate(stack.len() - 1)
     .Some(frame)
 }
@@ -29,45 +48,63 @@ priv fn leave_group(mut stack: Vec<Frame>, mut depth: u64, at: u64, delimiter: b
 /// Tokens, comments and verbatim declarations in output order. Comma
 /// edits use source token indices even when a span covers many tokens.
 priv struct Layout {
-    priv start: u64
-    priv ops: Vec<Placement>
-    priv commas: Vec<CommaEdit> = []
-    priv work: LayoutWork = LayoutWork {}
+    priv start: u64,
+    priv ops: Vec<Placement>,
+    priv commas: Vec<CommaEdit> = [],
+    priv work: LayoutWork = LayoutWork {},
 }
 
 @derive(Copy)
 priv struct Placement {
-    priv span: blood.TextSpan
-    priv before: Whitespace
-    priv indent: u32 = 0
-    priv doc: bool = false
-    priv append_comma: bool = false
+    priv span: blood.TextSpan,
+    priv before: Whitespace,
+    priv indent: u32 = 0,
+    priv doc: bool = false,
+    priv append_comma: bool = false,
 }
 
 @derive(Copy)
 priv struct Pending {
-    priv until: u32
-    priv suffix: u32 = 0
-    priv line: bool = false
-    priv comma: Comma
-    priv reason: BreakReason
+    priv until: u32,
+    priv suffix: u32 = 0,
+    priv line: bool = false,
+    priv comma: Comma,
+    priv reason: BreakReason,
 }
 
-priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layout fails { blood.Rejected } {
+priv fn resolve_layout(
+    src: str,
+    ts: [blood.SourceToken],
+    doc: Document,
+) -> Layout
+    fails { blood.Rejected }
+{
     let cur = layout_cursor(doc)
-    let out = Layout { start: doc.start, ops: Vec.with_capacity<Placement>(ts.len + doc.comments.len()) }
+    let out = Layout {
+        start: doc.start,
+        ops: Vec.with_capacity<Placement>(ts.len + doc.comments.len()),
+    }
     let note = 0u64
     let skip = 0u64
     let resume = 0u64
     let active: Vec<Frame> = []
     for i in 0..ts.len {
-        if i < resume { continue }
+        if i < resume {
+            continue
+        }
         out.work.visits += 1
         let t = ts[i]
         let node = doc.nodes[i]
         begin_token(mut cur, doc, i)
-        while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
-            let done = leave_group(mut active, mut cur.depth, i, false) ?? fail blood.parse_gap(t.span.lo, "overlapping expression groups")
+        while !active.is_empty()
+            && active[active.len() - 1].end.to_u64() <= i
+            && !(active[active.len() - 1].kind is .Delimited)
+        {
+            let done = leave_group(mut active, mut cur.depth, i, false)
+                ?? fail blood.parse_gap(
+                    t.span.lo,
+                    "overlapping expression groups",
+                )
             finish_header(done.kind, ts, node.gap, mut cur)
         }
         layout_operator(ts, doc, mut cur, mut active)
@@ -77,14 +114,28 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layo
             continue
         }
         layout_value(ts, doc, mut cur)
-        while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) == i {
+        while note < doc.comments.len()
+            && comment_gap(doc.comments[note], doc.nodes) == i
+        {
             let comment = doc.comments[note]
-            let indent = if comment.before is .Space { 0 } else { continuation_indent(cur).to_u32() }
-            out.ops.push(Placement { span: comment.span, before: comment.before, indent })
+            let indent = if comment.before is .Space {
+                0
+            } else {
+                continuation_indent(cur).to_u32()
+            }
+            out.ops
+                .push(Placement {
+                    span: comment.span,
+                    before: comment.before,
+                    indent,
+                })
             note += 1
         }
-        let before = if t.kind is .End || i == 0 && node.original is .Tight { node.original }
-            else { choose_gap(node.gap, cur.plan[i].line, node.space, node.original) }
+        let before = if t.kind is .End || i == 0 && node.original is .Tight {
+            node.original
+        } else {
+            choose_gap(node.gap, cur.plan[i].line, node.space, node.original)
+        }
         if t.kind is .End {
             out.ops.push(Placement { span: t.span, before })
             break
@@ -95,16 +146,21 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layo
             let lo = item_indent(src, t.span.lo.to_u64()).to_u32()
             let span = blood.TextSpan { lo, hi: ts[resume - 1].span.hi }
             out.ops.push(Placement { span, before })
-            while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) < resume {
+            while note < doc.comments.len()
+                && comment_gap(doc.comments[note], doc.nodes) < resume
+            {
                 note += 1
             }
             continue
         }
         if node.closes {
-            let _ = leave_group(mut active, mut cur.depth, i, true) ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
+            let _ = leave_group(mut active, mut cur.depth, i, true)
+                ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
         }
         let op = place_token(mut cur, src, t, doc, before)
-        if op.append_comma { out.commas.push(CommaEdit { at: i.to_u32(), remove: false }) }
+        if op.append_comma {
+            out.commas.push(CommaEdit { at: i.to_u32(), remove: false })
+        }
         out.ops.push(op)
         if node.breaks_chain {
             refit_chains(ts, doc, cur, mut active, mut out.work)
@@ -116,22 +172,33 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layo
             let frame = Frame { kind: group.kind, end: group.end }
             let last = group.end.to_u64()
             match group.kind {
-                .Delimited | .Control => ()
-                .Header => layout_header(ts, doc, mut cur, last)
-                .Conditional => layout_choice(ts, doc, mut cur, last)
-                .Infix | .Receiver => frame.expanded = !chain_fits(ts, doc, cur, last)
+                .Delimited | .Control => (),
+                .Header => layout_header(ts, doc, mut cur, last),
+                .Conditional => layout_choice(ts, doc, mut cur, last),
+                .Infix | .Receiver =>
+                    frame.expanded = !chain_fits(ts, doc, cur, last),
             }
-            if !enter_group(mut active, mut cur.depth, frame) { fail blood.parse_gap(t.span.lo, "crossing expression groups") }
+            if !enter_group(mut active, mut cur.depth, frame) {
+                fail blood.parse_gap(t.span.lo, "crossing expression groups")
+            }
             id = group.inner
         }
         if node.mate.to_u64() > i {
             out.work.evaluations += 1
             let choice = layout_group(ts, doc, mut cur)
-            let frame = Frame { kind: .Delimited, end: node.mate, expanded: !(choice is .Wrapper) }
-            if !enter_group(mut active, mut cur.depth, frame) { fail blood.parse_gap(t.span.lo, "crossing delimiter groups") }
+            let frame = Frame {
+                kind: .Delimited,
+                end: node.mate,
+                expanded: !(choice is .Wrapper),
+            }
+            if !enter_group(mut active, mut cur.depth, frame) {
+                fail blood.parse_gap(t.span.lo, "crossing delimiter groups")
+            }
         }
         finish_token(mut cur)
     }
-    if !active.is_empty() || cur.depth != 0 || note != doc.comments.len() { fail blood.parse_gap(0, "unfinished layout") }
+    if !active.is_empty() || cur.depth != 0 || note != doc.comments.len() {
+        fail blood.parse_gap(0, "unfinished layout")
+    }
     out
 }

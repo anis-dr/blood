@@ -1,13 +1,29 @@
 namespace blood.print
 
 /// Commas between pipes belong to the closure, even in a broken call.
-priv fn mark_pipes(index: [TokenBlock], ts: [blood.SourceToken], mut nodes: Vec<DocToken>, start: u64, end: u64, last: u32) {
+priv fn mark_pipes(
+    index: [TokenBlock],
+    ts: [blood.SourceToken],
+    mut nodes: Vec<DocToken>,
+    start: u64,
+    end: u64,
+    last: u32,
+) {
     let open = start
-    while open < end && ts[open].kind is blood.Tok.Punct { p: .LParen } { open += 1 }
-    if open >= end || !(ts[open].kind is blood.Tok.Punct { p: .Pipe }) { return }
+    while open < end && ts[open].kind is blood.Tok.Punct { p: .LParen } {
+        open += 1
+    }
+    if open >= end || !(ts[open].kind is blood.Tok.Punct { p: .Pipe }) {
+        return
+    }
     let close = if last == 0 { open + 1 } else { token_at(index, last) }
-    if close < end && ts[close].kind is blood.Tok.Punct { p: .Comma } { close += 1 }
-    if close > open && close < end && ts[close].kind is blood.Tok.Punct { p: .Pipe } {
+    if close < end && ts[close].kind is blood.Tok.Punct { p: .Comma } {
+        close += 1
+    }
+    if close > open
+        && close < end
+        && ts[close].kind is blood.Tok.Punct { p: .Pipe }
+    {
         nodes[open].kind = .Pipes
         nodes[open].mate = close.to_u32()
         nodes[close].mate = open.to_u32()
@@ -16,33 +32,82 @@ priv fn mark_pipes(index: [TokenBlock], ts: [blood.SourceToken], mut nodes: Vec<
     }
 }
 
-priv fn mark_types(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut nodes: Vec<DocToken>, mut groups: Vec<LayoutGroup>) {
+priv fn mark_types(
+    index: [TokenBlock],
+    ts: [blood.SourceToken],
+    tree: blood.Surface,
+    mut nodes: Vec<DocToken>,
+    mut groups: Vec<LayoutGroup>,
+) {
     for ty in tree.types {
         let start = token_at(index, ty.span.lo)
-        if ts[start].span.lo == ty.span.lo { mark_value(ts, mut nodes, start, token_at(index, ty.span.hi)) }
+        if ts[start].span.lo == ty.span.lo {
+            mark_value(ts, mut nodes, start, token_at(index, ty.span.hi))
+        }
         match ty.kind {
+            .Fn => {
+                let (head, end) =
+                    ungroup(ts, nodes, start, token_at(index, ty.span.hi))
+                if head + 1 < end
+                    && ts[head].kind is blood.Tok.Keyword { k: .Fn }
+                {
+                    nodes[head + 1].kind = .Signature
+                }
+            }
             .Closure { params, .. } => {
-                let last = if params.is_empty() { 0u32 } else { tree.types[params[params.len() - 1].ty.index()].span.hi }
-                mark_pipes(index, ts, mut nodes, token_at(index, ty.span.lo), token_at(index, ty.span.hi), last)
+                let (head, end) =
+                    ungroup(ts, nodes, start, token_at(index, ty.span.hi))
+                if head < end
+                    && ts[head].kind is blood.Tok.Punct { p: .LParen }
+                {
+                    nodes[head].kind = .Signature
+                    continue
+                }
+                let last = if params.is_empty() {
+                    0u32
+                } else {
+                    tree.types[params[params.len() - 1].ty.index()].span.hi
+                }
+                mark_pipes(index, ts, mut nodes, head, end, last)
             }
             .Tuple { items } => {
                 let open = tuple_open(index, ts, nodes, ty.span)
-                nodes[open].kind = if items.len() == 1 { .SingleTuple } else { .Tuple }
+                nodes[open].kind =
+                    if items.len() == 1 { .SingleTuple } else { .Tuple }
             }
-            _ => ()
+            _ => (),
         }
     }
     for pat in tree.pats {
         if pat.kind is .Tuple { items } {
             let open = tuple_open(index, ts, nodes, pat.span)
-            nodes[open].kind = if items.len() == 1 { .SingleTuple } else { .Tuple }
+            nodes[open].kind =
+                if items.len() == 1 { .SingleTuple } else { .Tuple }
         } else if pat.kind is .Variant | .QuoteVariant {
-            let (_, end) = ungroup(ts, nodes, token_at(index, pat.span.lo), token_at(index, pat.span.hi))
-            let braced = pat.kind is .Variant { braced: true, .. } | .QuoteVariant
-            let open = ending_group(ts, nodes, end, if braced { .RBrace } else { .RParen })
-            if open + 1 < ts.len { nodes[open].kind = if braced { .Row } else { .Call } }
+            let (_, end) = ungroup(
+                ts,
+                nodes,
+                token_at(index, pat.span.lo),
+                token_at(index, pat.span.hi),
+            )
+            let braced =
+                pat.kind is .Variant { braced: true, .. } | .QuoteVariant
+            let open = ending_group(
+                ts,
+                nodes,
+                end,
+                if braced { .RBrace } else { .RParen },
+            )
+            if open + 1 < ts.len {
+                nodes[open].kind = if braced { .Row } else { .Call }
+            }
         } else if pat.kind is .Or { alts } {
-            let (start, end) = ungroup(ts, nodes, token_at(index, pat.span.lo), token_at(index, pat.span.hi))
+            let (start, end) = ungroup(
+                ts,
+                nodes,
+                token_at(index, pat.span.lo),
+                token_at(index, pat.span.hi),
+            )
             nest_group(mut groups, mut nodes, start, end, .Infix { level: 13 })
             for alt in alts {
                 let pipe = token_at(index, tree.pats[alt.index()].span.hi)
@@ -57,9 +122,17 @@ priv fn mark_types(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
 
 /// Start after the declared name. A closure return type can own a fails
 /// clause of its own, so skip the complete return span as well.
-priv fn mark_header(ts: [blood.SourceToken], mut nodes: Vec<DocToken>, name_end: u64, end: u64, after: u64) {
+priv fn mark_header(
+    ts: [blood.SourceToken],
+    mut nodes: Vec<DocToken>,
+    name_end: u64,
+    end: u64,
+    after: u64,
+) {
     let i = name_end
-    if i < end && nodes[i].kind is .Angles { i = group_end(nodes, i) + 1 }
+    if i < end && nodes[i].kind is .Angles {
+        i = group_end(nodes, i) + 1
+    }
     if i < end && ts[i].kind is blood.Tok.Punct { p: .LParen } {
         nodes[i].kind = .Signature
         i = group_end(nodes, i) + 1
@@ -68,7 +141,9 @@ priv fn mark_header(ts: [blood.SourceToken], mut nodes: Vec<DocToken>, name_end:
         i = after
     }
     while i < end {
-        if ts[i].kind is blood.Tok.Context { k: .Needs | .Fails } && !(ts[i - 1].kind is blood.Tok.Punct { p: .Dot }) {
+        if ts[i].kind is blood.Tok.Context { k: .Needs | .Fails }
+            && !(ts[i - 1].kind is blood.Tok.Punct { p: .Dot })
+        {
             nodes[i].clause = true
             if ts[i + 1].kind is blood.Tok.Punct { p: .LBrace } {
                 nodes[i + 1].kind = .Row
@@ -85,51 +160,116 @@ priv fn mark_gaps(src: str, ts: [blood.SourceToken], mut nodes: Vec<DocToken>) {
     for i in 0..ts.len {
         let t = ts[i]
         if nodes[i].punctuation is .Omit {
-            if nodes[i].comment { nodes[i].punctuation = .Keep } else { nodes[i + 1].gap = .Hard }
+            if nodes[i].comment {
+                nodes[i].punctuation = .Keep
+            } else {
+                nodes[i + 1].gap = .Hard
+            }
         }
         if nodes[i].receiver && i + 1 < ts.len {
             let next = ts[i + 1]
-            if blood.dot_starts_literal(next.kind, src[next.span.lo.to_u64()..next.span.hi.to_u64()]) { nodes[i].method = false }
+            if blood.dot_starts_literal(
+                next.kind,
+                src[next.span.lo.to_u64()..next.span.hi.to_u64()],
+            ) {
+                nodes[i].method = false
+            }
         }
-        if i == 0 || t.separator || t.fixed_gap || nodes[i].comment || ts[i - 1].kind is .Doc || t.kind is .Doc | .End {
+        if i == 0
+            || t.separator
+            || t.fixed_gap
+            || nodes[i].comment
+            || ts[i - 1].kind is .Doc
+            || t.kind is .Doc | .End
+        {
             if !(nodes[i].gap is .Hard) {
-                nodes[i].gap = if nodes[i].original is .Line | .Blank { .Hard } else { .Forbidden }
+                nodes[i].gap = if nodes[i].original is .Line | .Blank {
+                    .Hard
+                } else {
+                    .Forbidden
+                }
             }
         }
         if i > 0 {
             let prev = ts[i - 1]
-            if stack.is_empty() && prev.kind is blood.Tok.Punct { p: .Semi } && !(t.kind is .End) { nodes[i].gap = .Hard }
-            nodes[i].space = !(t.kind is .End) && (layout_space(ts, nodes, i) || punctuation_needs_gap(src, prev, t))
-            nodes[i].breaks_chain = nodes[i].gap is .Hard && (nodes[i].wrap > 0 || nodes[i - 1].wrap > 0 || nodes[i].receiver || nodes[i - 1].receiver)
+            if stack.is_empty()
+                && prev.kind is blood.Tok.Punct { p: .Semi }
+                && !(t.kind is .End)
+            {
+                nodes[i].gap = .Hard
+            }
+            nodes[i].space = !(t.kind is .End)
+                && (
+                    layout_space(ts, nodes, i)
+                        || punctuation_needs_gap(src, prev, t)
+                )
+            nodes[i].breaks_chain = nodes[i].gap is .Hard
+                && (
+                    nodes[i].wrap > 0
+                        || nodes[i - 1].wrap > 0
+                        || nodes[i].receiver
+                        || nodes[i - 1].receiver
+                )
             if !stack.is_empty() {
                 let parent = nodes[stack[stack.len() - 1]]
-                if parent.kind is .Closure && prev.kind is blood.Tok.Punct { p: .FatArrow } {
+                if parent.kind is .Closure
+                    && prev.kind is blood.Tok.Punct { p: .FatArrow }
+                {
                     nodes[i].until = 0
                     nodes[i].value = false
                 }
-                if t.kind is blood.Tok.Punct { p: .Comma } && parent.mate.to_u64() == i + 1 && !nodes[i].comment {
-                    nodes[i].trailing = optional_comma(parent.kind) && !nodes[i + 1].comment
+                if t.kind is blood.Tok.Punct { p: .Comma }
+                    && parent.mate.to_u64() == i + 1
+                    && !nodes[i].comment
+                {
+                    nodes[i].trailing =
+                        optional_comma(parent.kind) && !nodes[i + 1].comment
                 }
             }
         }
-        if nodes[i].mate.to_u64() > i { stack.push(i) }
-        if nodes[i].closes { let _ = stack.pop() ?? continue }
+        if nodes[i].mate.to_u64() > i {
+            stack.push(i)
+        }
+        if nodes[i].closes {
+            let _ = stack.pop() ?? continue
+        }
     }
 }
 
 /// Borrow the extent of the parsed value, not the surrounding statement:
 /// a hanging indent must end before the following arm or declaration.
-priv fn mark_value(ts: [blood.SourceToken], mut nodes: Vec<DocToken>, start: u64, end: u64) {
-    if start == 0 || start >= end { return }
-    if ts[start].kind is blood.Tok.Punct { p: .LBrace } { return }
-    if ts[start - 1].kind is blood.Tok.Punct { p: .Assign | .Colon | .FatArrow | .Arrow } {
+priv fn mark_value(
+    ts: [blood.SourceToken],
+    mut nodes: Vec<DocToken>,
+    start: u64,
+    end: u64,
+) {
+    if start == 0 || start >= end {
+        return
+    }
+    if ts[start].kind is blood.Tok.Punct { p: .LBrace } {
+        return
+    }
+    if ts[start - 1].kind is
+        blood.Tok.Punct { p: .Assign | .Colon | .FatArrow | .Arrow }
+    {
         nodes[start].until = end.to_u32()
         nodes[start].value = true
     }
 }
 
-priv fn tuple_open(index: [TokenBlock], ts: [blood.SourceToken], nodes: [DocToken], span: blood.TextSpan) -> u64 {
+priv fn tuple_open(
+    index: [TokenBlock],
+    ts: [blood.SourceToken],
+    nodes: [DocToken],
+    span: blood.TextSpan,
+) -> u64 {
     let i = token_at(index, span.lo)
-    while i + 1 < ts.len && ts[i + 1].kind is blood.Tok.Punct { p: .LParen } && nodes[i].mate == nodes[i + 1].mate + 1 { i += 1 }
+    while i + 1 < ts.len
+        && ts[i + 1].kind is blood.Tok.Punct { p: .LParen }
+        && nodes[i].mate == nodes[i + 1].mate + 1
+    {
+        i += 1
+    }
     if ts[i].kind is blood.Tok.Punct { p: .LParen } { i } else { ts.len - 1 }
 }

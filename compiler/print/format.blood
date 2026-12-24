@@ -5,32 +5,40 @@ namespace blood.print
 pub const FORMAT_MAX_BYTES: u64 = 16_777_216
 
 @derive(Copy)
-pub enum SourceKind { File, Manifest, Fragment }
+pub enum SourceKind {
+    File,
+    Manifest,
+    Fragment,
+}
 
 /// Counts from the actual fixed-point loop, private to the printer.
 @derive(Copy)
 priv struct LayoutWork {
-    priv passes: u64 = 0
-    priv visits: u64 = 0
-    priv evaluations: u64 = 0
+    priv passes: u64 = 0,
+    priv visits: u64 = 0,
+    priv evaluations: u64 = 0,
 }
 
-priv struct Formatted {
-    priv text: str
-    priv work: LayoutWork
-}
+priv struct Formatted { priv text: str, priv work: LayoutWork }
 
 /// Parse a file, a manifest or a statement sequence, then verify syntax and byte stability.
-pub fn format_document(src: str, kind: SourceKind) -> str fails { blood.Rejected } {
+pub fn format_document(src: str, kind: SourceKind) -> str
+    fails { blood.Rejected }
+{
     let result = format_bounded(src, FORMAT_MAX_BYTES, kind)?
     move result.text
 }
 
-priv fn parse_source(src: str, kind: SourceKind) -> (blood.Surface, Vec<blood.SourceToken>) fails { blood.Rejected } {
+priv fn parse_source(
+    src: str,
+    kind: SourceKind,
+) -> (blood.Surface, Vec<blood.SourceToken>)
+    fails { blood.Rejected }
+{
     let (tree, tokens) = match kind {
-        .File => blood.parse_with_tokens(src)?
-        .Manifest => blood.parse_data_with_tokens(src)?
-        .Fragment => blood.parse_fragment_with_tokens(src)?
+        .File => blood.parse_with_tokens(src)?,
+        .Manifest => blood.parse_data_with_tokens(src)?,
+        .Fragment => blood.parse_fragment_with_tokens(src)?,
     }
     // Split only where the parser consumed an angle inside >= or >>.
     // Keep both bytes adjacent in flat nested types, but let each owner
@@ -41,56 +49,110 @@ priv fn parse_source(src: str, kind: SourceKind) -> (blood.Surface, Vec<blood.So
         if t.angles > 0 && t.kind is blood.Tok.Punct { p: .Ge | .Shr } {
             if parts.is_empty() {
                 parts = Vec.with_capacity<blood.SourceToken>(tokens.len() + 1)
-                for j in 0..i { parts.push(tokens[j]) }
+                for j in 0..i {
+                    parts.push(tokens[j])
+                }
             }
             let mid = t.span.lo + 1
-            let tail = if t.kind is blood.Tok.Punct { p: .Ge } { blood.Punct.Assign } else { blood.Punct.Gt }
-            parts.push(blood.SourceToken { kind: .Punct { p: .Gt }, span: blood.TextSpan { lo: t.span.lo, hi: mid }, newline: t.newline, separator: t.separator, fixed_gap: t.fixed_gap, angles: 1 })
-            parts.push(blood.SourceToken { kind: .Punct { p: tail }, span: blood.TextSpan { lo: mid, hi: t.span.hi }, newline: false, angles: t.angles - 1 })
-        } else if !parts.is_empty() { parts.push(t) }
+            let tail = if t.kind is blood.Tok.Punct { p: .Ge } {
+                blood.Punct.Assign
+            } else {
+                blood.Punct.Gt
+            }
+            parts.push(blood.SourceToken {
+                kind: .Punct { p: .Gt },
+                span: blood.TextSpan { lo: t.span.lo, hi: mid },
+                newline: t.newline,
+                separator: t.separator,
+                fixed_gap: t.fixed_gap,
+                angles: 1,
+            })
+            parts.push(blood.SourceToken {
+                kind: .Punct { p: tail },
+                span: blood.TextSpan { lo: mid, hi: t.span.hi },
+                newline: false,
+                angles: t.angles - 1,
+            })
+        } else if !parts.is_empty() {
+            parts.push(t)
+        }
     }
     if parts.is_empty() { (tree, tokens) } else { (tree, parts) }
 }
 
 priv struct SourceLayout {
-    priv text: str
-    priv limit: u64
-    priv work: LayoutWork
-    priv commas: Vec<CommaEdit> = []
+    priv text: str,
+    priv limit: u64,
+    priv work: LayoutWork,
+    priv commas: Vec<CommaEdit> = [],
 }
 
-priv fn push_source(mut out: SourceLayout, depth: u64, text: str) fails { blood.Rejected } {
+priv fn push_source(mut out: SourceLayout, depth: u64, text: str)
+    fails { blood.Rejected }
+{
     if indent_width(depth) + text.len() > out.limit - out.text.len() {
         fail blood.parse_gap(0, "formatted source exceeds byte limit")
     }
-    for i in 0..depth { out.text.push(STYLE.indent) }
+    for i in 0..depth {
+        out.text.push(STYLE.indent)
+    }
     out.text.push(text)
 }
 
-priv fn format_bounded(src: str, limit: u64, kind: SourceKind) -> Formatted fails { blood.Rejected } {
-    if src.len() > limit { fail blood.parse_gap(0, "source exceeds format byte limit") }
+priv fn format_bounded(src: str, limit: u64, kind: SourceKind) -> Formatted
+    fails { blood.Rejected }
+{
+    if src.len() > limit {
+        fail blood.parse_gap(0, "source exceeds format byte limit")
+    }
     let (tree, ts) = parse_source(src, kind)?
     format_parsed(src, limit, kind, move tree, move ts, .None)?
 }
 
-priv fn format_parsed(src: str, limit: u64, kind: SourceKind, move tree: blood.Surface, move ts: Vec<blood.SourceToken>, selection: Option<ItemSelection>) -> Formatted fails { blood.Rejected } {
+priv fn format_parsed(
+    src: str,
+    limit: u64,
+    kind: SourceKind,
+    move tree: blood.Surface,
+    move ts: Vec<blood.SourceToken>,
+    selection: Option<ItemSelection>,
+) -> Formatted
+    fails { blood.Rejected }
+{
     let work = LayoutWork {}
     let current = src.clone()
-    let eol = if src.contains("\r\n") { "\r\n" } else if src.contains("\r") && !src.contains("\n") { "\r" } else { "\n" }
+    let eol = if src.contains("\r\n") {
+        "\r\n"
+    } else if src.contains("\r") && !src.contains("\n") {
+        "\r"
+    } else {
+        "\n"
+    }
     // An inserted separator can push an enclosing expression over the
     // margin. Only publish a fixed point, with a bounded amount of work.
     for _ in 0..5 {
         let index = token_index(ts)
         let out = match selection {
-            .Some(items) => render_items(current, tree, ts, items, limit, eol)?
-            .None => render_source(current, ts, tree, index, limit, eol)?
+            .Some(items) => render_items(current, tree, ts, items, limit, eol)?,
+            .None => render_source(current, ts, tree, index, limit, eol)?,
         }
         work.passes += 1
         work.visits += out.work.visits
         work.evaluations += out.work.evaluations
-        if out.text == current { return Formatted { text: move out.text, work } }
+        if out.text == current {
+            return Formatted { text: move out.text, work }
+        }
         let (after, next) = parse_source(out.text, kind)?
-        if !same_syntax(current, ts, index, tree, out.text, next, out.commas, after) {
+        if !same_syntax(
+            current,
+            ts,
+            index,
+            tree,
+            out.text,
+            next,
+            out.commas,
+            after,
+        ) {
             fail blood.parse_gap(0, "formatting would change syntax")
         }
         current = move out.text
@@ -100,7 +162,16 @@ priv fn format_parsed(src: str, limit: u64, kind: SourceKind, move tree: blood.S
     fail blood.parse_gap(0, "source layout did not stabilize")
 }
 
-priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
+priv fn render_source(
+    src: str,
+    ts: [blood.SourceToken],
+    tree: blood.Surface,
+    index: [TokenBlock],
+    limit: u64,
+    eol: str,
+) -> SourceLayout
+    fails { blood.Rejected }
+{
     let doc = document(src, index, ts, tree)
     let layout = resolve_layout(src, ts, doc)?
     emit_layout(src, move layout, limit, eol)?

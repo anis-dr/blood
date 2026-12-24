@@ -2,32 +2,69 @@ namespace blood.print
 
 /// Parentheses widen the parser's span without adding an expression or
 /// pattern. Classify the contents, leaving the wrappers in their parent.
-priv fn ungroup(ts: [blood.SourceToken], nodes: [DocToken], lo: u64, hi: u64) -> (u64, u64) {
+priv fn ungroup(
+    ts: [blood.SourceToken],
+    nodes: [DocToken],
+    lo: u64,
+    hi: u64,
+) -> (u64, u64) {
     let start = lo
     let end = hi
-    while start + 1 < end && ts[start].kind is blood.Tok.Punct { p: .LParen } && nodes[start].mate.to_u64() == end - 1 {
+    while start + 1 < end
+        && ts[start].kind is blood.Tok.Punct { p: .LParen }
+        && nodes[start].mate.to_u64() == end - 1
+    {
         start += 1
         end -= 1
     }
     (start, end)
 }
 
-priv fn ending_group(ts: [blood.SourceToken], nodes: [DocToken], end: u64, close: blood.Punct) -> u64 {
-    if end > 0 && ts[end - 1].kind is blood.Tok.Punct { p } && p == close { nodes[end - 1].mate.to_u64() } else { ts.len - 1 }
+priv fn ending_group(
+    ts: [blood.SourceToken],
+    nodes: [DocToken],
+    end: u64,
+    close: blood.Punct,
+) -> u64 {
+    if end > 0 && ts[end - 1].kind is blood.Tok.Punct { p } && p == close {
+        nodes[end - 1].mate.to_u64()
+    } else {
+        ts.len - 1
+    }
+}
+
+/// The parser groups the labeled tail into a synthetic constructor. Its
+/// head spans the same source as the whole value, through the call's ')'.
+priv fn labeled_tail(tree: blood.Surface, e: blood.SurfaceExpr) -> bool {
+    e.kind is .Construct { head, .. }
+        && tree.exprs[head.index()].span.hi == e.span.hi
 }
 
 /// Only a single argument with its own delimiter can share its parent's
 /// opening and closing lines. Postfix propagation belongs to the closer.
 priv fn delimited_value(tree: blood.Surface, id: blood.SurfaceExprId) -> bool {
     let at = id
-    while tree.exprs[at.index()].kind is .Propagate { operand } { at = operand }
-    tree.exprs[at.index()].kind is .Call | .DotCall | .Construct | .List | .Tuple | .Index | .Closure
+    while tree.exprs[at.index()].kind is .Propagate { operand } {
+        at = operand
+    }
+    let arg = tree.exprs[at.index()]
+    !labeled_tail(tree, arg)
+        && arg.kind is
+        .Call | .DotCall | .Construct | .List | .Tuple | .Index | .Closure
 }
 
-priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Surface, mut nodes: Vec<DocToken>, mut groups: Vec<LayoutGroup>) {
+priv fn mark_exprs(
+    index: [TokenBlock],
+    ts: [blood.SourceToken],
+    tree: blood.Surface,
+    mut nodes: Vec<DocToken>,
+    mut groups: Vec<LayoutGroup>,
+) {
     for e in tree.exprs {
         let lo = token_at(index, e.span.lo)
-        if ts[lo].span.lo != e.span.lo || lo + 1 >= ts.len { continue }
+        if ts[lo].span.lo != e.span.lo || lo + 1 >= ts.len {
+            continue
+        }
         let hi = token_at(index, e.span.hi)
         mark_value(ts, mut nodes, lo, hi)
         let (start, end) = ungroup(ts, nodes, lo, hi)
@@ -40,28 +77,43 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 if !args.is_empty() {
                     let last = tree.exprs[args[args.len() - 1].value.index()]
                     let at = token_at(index, last.span.lo)
-                    if last.kind is .Closure && at > 0 && !ts[at].newline && ts[at - 1].kind is blood.Tok.Punct { p: .RParen } {
+                    if last.kind is .Closure
+                        && at > 0
+                        && !ts[at].newline
+                        && ts[at - 1].kind is blood.Tok.Punct { p: .RParen }
+                    {
                         open = nodes[at - 1].mate.to_u64()
                         count -= 1
                     }
                 }
                 if open + 1 < ts.len {
                     nodes[open].kind = .Call
-                    nodes[open].wrapper = count == 1 && delimited_value(tree, args[0].value)
+                    nodes[open].wrapper =
+                        count == 1 && delimited_value(tree, args[0].value)
                 }
             }
-            _ => ()
+            _ => (),
         }
         match e.kind {
             .Binary { lhs, rhs, .. } => {
                 let op = token_at(index, tree.exprs[lhs.index()].span.hi)
                 nodes[op].binary = true
                 nodes[op].until = end.to_u32()
-                nodes[token_at(index, tree.exprs[rhs.index()].span.lo)].until = end.to_u32()
-                if op + 1 < end && !(ts[op + 1].kind is blood.Tok.Punct { p: .Assign }) && blood.pratt_infix(ts[op].kind) is .Some(operator) {
+                nodes[token_at(index, tree.exprs[rhs.index()].span.lo)].until =
+                    end.to_u32()
+                if op + 1 < end
+                    && !(ts[op + 1].kind is blood.Tok.Punct { p: .Assign })
+                    && blood.pratt_infix(ts[op].kind) is .Some(operator)
+                {
                     nodes[op].wrap = blood.pratt_level(operator).to_u8()
                     let level = nodes[op].wrap
-                    nest_group(mut groups, mut nodes, start, end, .Infix { level })
+                    nest_group(
+                        mut groups,
+                        mut nodes,
+                        start,
+                        end,
+                        .Infix { level },
+                    )
                 }
             }
             .DotCall { recv, .. } | .Field { base: recv, .. } => {
@@ -69,7 +121,14 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let dot = token_at(index, base.span.hi)
                 nodes[dot].until = end.to_u32()
                 nodes[dot].receiver = true
-                if base.kind is .Call | .DotCall | .Propagate | .Field | .Index | .ByteSlice {
+                if base.kind is
+                    .Call
+                    | .DotCall
+                    | .Propagate
+                    | .Field
+                    | .Index
+                    | .ByteSlice
+                {
                     nest_group(mut groups, mut nodes, start, end, .Receiver)
                     nodes[dot].method = true
                 }
@@ -79,7 +138,9 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                     let open = ending_group(ts, nodes, end, .RBracket)
                     if open < end {
                         nodes[open].kind = .Index
-                        if e.kind is .Index { index: sub, .. } { nodes[open].wrapper = delimited_value(tree, sub) }
+                        if e.kind is .Index { index: sub, .. } {
+                            nodes[open].wrapper = delimited_value(tree, sub)
+                        }
                     }
                 }
                 // A postfix suffix stays on the chain's last line.
@@ -105,18 +166,33 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let id = nodes[next].group
                 if id > 0 {
                     let suffix = groups[id.to_u64() - 1]
-                    if suffix.kind is .Infix { level: 12 } && suffix.end.to_u64() == end {
+                    if suffix.kind is .Infix { level: 12 }
+                        && suffix.end.to_u64() == end
+                    {
                         nodes[next].group = suffix.inner
                     }
                 }
-                nest_group(mut groups, mut nodes, start, end, .Infix { level: 12 })
+                nest_group(
+                    mut groups,
+                    mut nodes,
+                    start,
+                    end,
+                    .Infix { level: 12 },
+                )
             }
             .For { pat, ty, body, .. } => {
-                let span = if ty is .Some(id) { tree.types[id.index()].span } else { tree.pats[pat.index()].span }
+                let span = if ty is .Some(id) {
+                    tree.types[id.index()].span
+                } else {
+                    tree.pats[pat.index()].span
+                }
                 let at = token_at(index, span.hi)
                 if ts[at].kind is blood.Tok.Context { k: .In } {
                     nodes[at].value = true
-                    nodes[at].until = token_at(index, tree.exprs[body.index()].span.lo).to_u32()
+                    nodes[at].until = token_at(
+                        index,
+                        tree.exprs[body.index()].span.lo,
+                    ).to_u32()
                 }
             }
             .All | .Race => {
@@ -129,43 +205,65 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
             }
             .Tuple { items } => {
                 let open = tuple_open(index, ts, nodes, e.span)
-                nodes[open].kind = if items.len() == 1 { .SingleTuple } else { .Tuple }
+                nodes[open].kind =
+                    if items.len() == 1 { .SingleTuple } else { .Tuple }
             }
             .Provide => {
-                if ts[start + 1].kind is blood.Tok.Punct { p: .LBrace } { nodes[start + 1].kind = .Row }
+                if ts[start + 1].kind is blood.Tok.Punct { p: .LBrace } {
+                    nodes[start + 1].kind = .Row
+                }
             }
             .Block { stmts, tail } => {
                 if ts[start].kind is blood.Tok.Punct { p: .LBrace } {
                     nodes[start].kind = .Block
-                    if !stmts.is_empty() { nodes[start].reason = .Required }
-                    if tail is .Some(value) && tree.exprs[value.index()].kind is .Return | .Break | .Recur | .Fail | .Let | .LetPat {
+                    if !stmts.is_empty() {
+                        nodes[start].reason = .Required
+                    }
+                    if tail is .Some(value)
+                        && tree.exprs[value.index()].kind is
+                        .Return | .Break | .Recur | .Fail | .Let | .LetPat
+                    {
                         nodes[start].reason = .Required
                     }
                 }
                 for stmt in stmts {
                     let child = tree.exprs[stmt.index()]
-                    if child.kind is .If { nodes[token_at(index, child.span.lo)].reason = .Required }
+                    if child.kind is .If {
+                        nodes[token_at(index, child.span.lo)].reason = .Required
+                    }
                 }
             }
             .If { then_branch, else_branch: .Some(other), .. } => {
-                let then_at = token_at(index, tree.exprs[then_branch.index()].span.lo)
+                let then_at =
+                    token_at(index, tree.exprs[then_branch.index()].span.lo)
                 let last = token_at(index, tree.exprs[other.index()].span.lo)
                 nodes[then_at].kind = .Choice
-                if ts[last].kind is blood.Tok.Keyword { k: .If } { nodes[then_at].reason = .Required }
-                if ts[last].kind is blood.Tok.Punct { p: .LBrace } { nodes[last].kind = .Choice }
+                if ts[last].kind is blood.Tok.Keyword { k: .If } {
+                    nodes[then_at].reason = .Required
+                }
+                if ts[last].kind is blood.Tok.Punct { p: .LBrace } {
+                    nodes[last].kind = .Choice
+                }
                 nest_group(mut groups, mut nodes, start, end, .Conditional)
             }
-            .Construct { head, fields, update } => {
-                // The parser groups labeled arguments under a synthetic
-                // constructor spanning the label through the call's ')'.
-                if tree.exprs[head.index()].span.hi == e.span.hi { continue }
+            .Construct { fields, update, .. } => {
+                if labeled_tail(tree, e) {
+                    continue
+                }
                 let open = ending_group(ts, nodes, end, .RBrace)
-                if open + 1 == ts.len { continue }
+                if open + 1 == ts.len {
+                    continue
+                }
                 nodes[open].kind = .Record
-                if update is .Some { nodes[open].reason = .Required }
+                if update is .Some {
+                    nodes[open].reason = .Required
+                }
                 for field in fields {
-                    let after = token_at(index, tree.exprs[field.value.index()].span.hi)
-                    if after > 0 { nodes[after - 1].field_end = true }
+                    let after =
+                        token_at(index, tree.exprs[field.value.index()].span.hi)
+                    if after > 0 {
+                        nodes[after - 1].field_end = true
+                    }
                 }
             }
             .Match { arms, .. } | .Try { arms, .. } => {
@@ -175,9 +273,12 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                     if arms[i].guard is .Some(id) {
                         let guard = tree.exprs[id.index()].span
                         let at = token_at(index, guard.lo)
-                        if at > 0 && ts[at - 1].kind is blood.Tok.Keyword { k: .If } {
+                        if at > 0
+                            && ts[at - 1].kind is blood.Tok.Keyword { k: .If }
+                        {
                             nodes[at - 1].guard = true
-                            nodes[at - 1].until = token_at(index, guard.hi).to_u32()
+                            nodes[at - 1].until =
+                                token_at(index, guard.hi).to_u32()
                         }
                     }
                     let body = tree.exprs[arms[i].body.index()]
@@ -188,19 +289,30 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                         }
                         continue
                     }
-                    if after > 0 { nodes[after - 1].field_end = true }
+                    if after > 0 {
+                        nodes[after - 1].field_end = true
+                    }
                 }
             }
             .QuoteMatch => {
                 let open = ending_group(ts, nodes, end, .RBrace)
                 nodes[open].kind = .Arms
             }
-            .Closure { params, ret, .. } if ts[start].kind is blood.Tok.Punct { p: .LBrace } => {
-                if !params.is_empty() || ret is .Some || ts[start + 1].kind is blood.Tok.Punct { p: .FatArrow } {
+            .Closure { params, ret, .. }
+                if ts[start].kind is blood.Tok.Punct { p: .LBrace } => {
+                if !params.is_empty()
+                    || ret is .Some
+                    || ts[start + 1].kind is blood.Tok.Punct { p: .FatArrow }
+                {
                     nodes[start].kind = .Closure
+                    if ret is .Some {
+                        nodes[start + 1].kind = .Signature
+                    }
                 }
             }
-            .Quote if ts[start + 1].kind is blood.Tok.Punct { p: .LBrace } => { nodes[start + 1].kind = .Plain }
+            .Quote if ts[start + 1].kind is blood.Tok.Punct { p: .LBrace } => {
+                nodes[start + 1].kind = .Plain
+            }
             .Comprehension => {
                 let open = ending_group(ts, nodes, end, .RBracket)
                 nodes[open].kind = .Comprehension
@@ -208,25 +320,48 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
             .Closure { params, ret, body } => {
                 let at = token_at(index, tree.exprs[body.index()].span.lo)
                 if at > start && at < end {
-                    if ret is .Some && ts[at].kind is blood.Tok.Punct { p: .LBrace } {
+                    if ret is .Some
+                        && ts[at].kind is blood.Tok.Punct { p: .LBrace }
+                    {
                         nest_group(mut groups, mut nodes, start, at, .Header)
-                    } else { nodes[at].until = end.to_u32() }
+                    } else if !(ts[at].kind is blood.Tok.Punct { p: .LBrace }) {
+                        nodes[at].until = end.to_u32()
+                        nodes[at].value = true
+                    }
                 }
-                let last = if params.is_empty() { 0u32 } else { params[params.len() - 1].span.hi }
+                let last = if params.is_empty() {
+                    0u32
+                } else {
+                    params[params.len() - 1].span.hi
+                }
                 mark_pipes(index, ts, mut nodes, start, end, last)
             }
-            .ImplicitVariant => { nodes[start].prefix = true }
-            _ => ()
+            .ImplicitVariant => {
+                nodes[start].prefix = true
+            }
+            _ => (),
         }
         // The header ends before the body. Its actual last line is known
         // only after nested calls, chains and operators have been laid out.
         let brace = match e.kind {
-            .If { then_branch: body, .. } | .While { body, .. } | .For { body, .. } => token_at(index, tree.exprs[body.index()].span.lo)
-            .Match => ending_group(ts, nodes, end, .RBrace)
-            _ => continue
+            .If { then_branch: body, .. }
+                | .While { body, .. }
+                | .For { body, .. } =>
+                token_at(index, tree.exprs[body.index()].span.lo),
+            .Match => ending_group(ts, nodes, end, .RBrace),
+            _ => continue,
         }
-        if brace > start && brace < end && ts[brace].kind is blood.Tok.Punct { p: .LBrace } {
-            nest_group(mut groups, mut nodes, start, brace, .Control { start: start.to_u32() })
+        if brace > start
+            && brace < end
+            && ts[brace].kind is blood.Tok.Punct { p: .LBrace }
+        {
+            nest_group(
+                mut groups,
+                mut nodes,
+                start,
+                brace,
+                .Control { start: start.to_u32() },
+            )
         }
     }
 }

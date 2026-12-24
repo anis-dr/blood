@@ -8,8 +8,12 @@ test "format work counts" {
         assert out.text == "fn f() {\n    g(1, 2)\n}\n"
         // Thirteen tokens including EOF. Each pass evaluates the
         // function header, parameter list, body and nested call.
-        assert out.work.passes == 2 && out.work.visits == 26 && out.work.evaluations == 8
-        let .Some(list) = std.sys.Env.var("BLOOD_FORMAT_SAMPLE") else { return }
+        assert out.work.passes == 2
+            && out.work.visits == 26
+            && out.work.evaluations == 8
+        let .Some(list) = std.sys.Env.var("BLOOD_FORMAT_SAMPLE") else {
+            return
+        }
         let files = 0u64
         let passes = 0u64
         let extra = 0u64
@@ -19,7 +23,9 @@ test "format work counts" {
         let bytes = 0u64
         let paths = std.sys.Fs.read_text(list)?
         for path in paths.lines() {
-            if path.is_empty() { continue }
+            if path.is_empty() {
+                continue
+            }
             let src = std.sys.Fs.read_text(path)?
             let count = std.perf.heap_allocs()
             let size = std.perf.heap_bytes()
@@ -30,10 +36,15 @@ test "format work counts" {
             passes += result.work.passes
             visits += result.work.visits
             groups += result.work.evaluations
-            if result.work.passes > 2 { extra += 1 }
+            if result.work.passes > 2 {
+                extra += 1
+            }
         }
         assert files > 0 && groups > 0 && visits >= groups
-        std.sys.Stdio.write_out("files=$files passes=$passes extra=$extra visits=$visits evaluations=$groups allocs=$allocs bytes=$bytes\n")?
+        std.sys.Stdio
+            .write_out(
+                "files=$files passes=$passes extra=$extra visits=$visits evaluations=$groups allocs=$allocs bytes=$bytes\n"
+            )?
     }
 }
 
@@ -53,10 +64,15 @@ test "format visits nested types and method chains in two passes" {
     for depth in [16u64, 32u64, 64u64] {
         let opens = std.text.repeat("Box<", depth)
         let closes = std.text.repeat(">", depth)
-        let nested = format_bounded("fn f(x:${opens}u8$closes){}", FORMAT_MAX_BYTES, .File)?
+        let nested = format_bounded(
+            "fn f(x:${opens}u8$closes){}",
+            FORMAT_MAX_BYTES,
+            .File,
+        )?
         // Each level adds Box, < and >, plus at most one comma on the second pass.
         assert nested.work.passes == 2
-        assert nested.work.visits >= 6 * depth && nested.work.visits <= 7 * depth + 21
+        assert nested.work.visits >= 6 * depth
+            && nested.work.visits <= 7 * depth + 21
         assert nested.work.evaluations == 2 * (depth + 3)
 
         let count = 4 * depth
@@ -82,6 +98,8 @@ test "format comment blocks grow below quadratic allocation" {
         previous = allocated
         let expected = std.text.repeat("    // keep\n", count)
         assert out.text == "fn f() {\n${expected}    g()\n}\n"
-        assert out.work.passes == 2 && out.work.visits == 20 && out.work.evaluations == 8
+        assert out.work.passes == 2
+            && out.work.visits == 20
+            && out.work.evaluations == 8
     }
 }

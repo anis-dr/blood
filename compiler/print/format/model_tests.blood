@@ -4,82 +4,122 @@ namespace blood.print
 /// one to three and at most three groups are live. Illegal pushes and pops
 /// must leave the stack unchanged.
 @derive(Copy, Eq, Hash)
-priv struct Slot {
-    priv end: u32
-    priv delimiter: bool
-    priv indents: bool
-}
+priv struct Slot { priv end: u32, priv delimiter: bool, priv indents: bool }
 
 @derive(Eq, Hash)
 priv struct StackState {
-    priv slots: Vec<Slot> = []
-    priv mismatch: bool = false
+    priv slots: Vec<Slot> = [],
+    priv mismatch: bool = false,
 }
 
 @derive(Copy)
 priv enum StackAction {
-    Enter(Slot)
-    Leave { end: u32, delimiter: bool }
-    Break { rule: Gap, requested: bool }
+    Enter(Slot),
+    Leave { end: u32, delimiter: bool },
+    Break { rule: Gap, requested: bool },
 }
 
 @derive(Copy)
-priv enum StackModel { Sound, Reverse, IgnoreForbidden }
+priv enum StackModel {
+    Sound,
+    Reverse,
+    IgnoreForbidden,
+}
 
 priv fn as_frame(slot: Slot) -> Frame {
-    Frame { kind: if slot.delimiter { .Delimited } else { .Control { start: 0 } }, end: slot.end, expanded: slot.indents }
+    Frame {
+        kind: if slot.delimiter { .Delimited } else { .Control { start: 0 } },
+        end: slot.end,
+        expanded: slot.indents,
+    }
 }
 
 priv fn indentation(slots: [Slot]) -> u64 {
     let level = 0u64
-    for slot in slots { if slot.indents { level += 1 } }
+    for slot in slots {
+        if slot.indents {
+            level += 1
+        }
+    }
     level
 }
 
 /// Apply each offered action to the actual engine and a simple sequence
 /// specification. Compare the result, every remaining frame and the depth.
-priv fn transition(model: StackModel, s: StackState, action: StackAction) -> StackState {
+priv fn transition(
+    model: StackModel,
+    s: StackState,
+    action: StackAction,
+) -> StackState {
     let expected = s.slots.clone()
     let stack: Vec<Frame> = []
-    for slot in s.slots { stack.push(as_frame(slot)) }
+    for slot in s.slots {
+        stack.push(as_frame(slot))
+    }
     let depth = indentation(s.slots)
     let n = expected.len()
     let mismatch = false
     match action {
         .Enter(slot) => {
             let legal = n == 0 || slot.end <= expected[n - 1].end
-            if legal { expected.push(slot) }
+            if legal {
+                expected.push(slot)
+            }
             let ok = enter_group(mut stack, mut depth, as_frame(slot))
-            if ok && n > 0 && model is .Reverse { stack.swap(0, n) }
+            if ok && n > 0 && model is .Reverse {
+                stack.swap(0, n)
+            }
             mismatch = ok != legal
         }
         .Leave { end, delimiter } => {
-            let legal = n > 0 && expected[n - 1].end == end && expected[n - 1].delimiter == delimiter
-            if legal { expected.truncate(n - 1) }
-            let frame = leave_group(mut stack, mut depth, end.to_u64(), delimiter)
+            let legal = n > 0
+                && expected[n - 1].end == end
+                && expected[n - 1].delimiter == delimiter
+            if legal {
+                expected.truncate(n - 1)
+            }
+            let frame =
+                leave_group(mut stack, mut depth, end.to_u64(), delimiter)
             mismatch = (frame is .Some) != legal
-            if legal && frame != .Some(as_frame(s.slots[n - 1])) { mismatch = true }
+            if legal && frame != .Some(as_frame(s.slots[n - 1])) {
+                mismatch = true
+            }
         }
         .Break { rule, requested } => {
-            let input = if model is .IgnoreForbidden && rule is .Forbidden { Gap.Soft } else { rule }
+            let input = if model is .IgnoreForbidden && rule is .Forbidden {
+                Gap.Soft
+            } else {
+                rule
+            }
             let result = choose_gap(input, requested, true, .Tight)
-            let line = match rule { .Hard => true, .Forbidden => false, .Soft => requested }
-            let columns = if result is .Line { indent_width(depth) } else { 1u64 }
-            mismatch = columns != (if line { 4 * indentation(expected) } else { 1u64 })
+            let line = match rule {
+                .Hard => true,
+                .Forbidden => false,
+                .Soft => requested,
+            }
+            let columns =
+                if result is .Line { indent_width(depth) } else { 1u64 }
+            mismatch =
+                columns != (if line { 4 * indentation(expected) } else { 1u64 })
         }
     }
-    if stack.len() != expected.len() || depth != indentation(expected) { mismatch = true }
-    else {
+    if stack.len() != expected.len() || depth != indentation(expected) {
+        mismatch = true
+    } else {
         for i in 0..stack.len() {
             let want = as_frame(expected[i])
-            if stack[i] != want { mismatch = true }
+            if stack[i] != want {
+                mismatch = true
+            }
         }
     }
     StackState { slots: expected, mismatch }
 }
 
 impl verify.Model<StackState, StackAction> for StackModel {
-    fn init(_m: Self, mut out: Vec<StackState>) { out.push(StackState {}) }
+    fn init(_m: Self, mut out: Vec<StackState>) {
+        out.push(StackState {})
+    }
 
     fn actions(_m: Self, s: StackState, mut out: Vec<StackAction>) {
         for end in [1u32, 2u32, 3u32] {
@@ -102,7 +142,10 @@ impl verify.Model<StackState, StackAction> for StackModel {
     }
 
     fn check(_m: Self, s: StackState, mut broken: Vec<verify.FailureId>) {
-        if s.mismatch { broken.push(verify.FailureId.invariant("layout", .Custom("transition"))) }
+        if s.mismatch {
+            broken.push(verify.FailureId
+                .invariant("layout", .Custom("transition")))
+        }
     }
 }
 
@@ -110,12 +153,14 @@ test "format finite stack transitions match the layout engine" {
     let spec = verify.spec<StackModel, StackState, StackAction>(.Sound)
     let explored = spec.try_explore(name: "layout", deadlock: true)
     explored.verdict.assert_proved()
-    assert explored.verdict is .Proved { stats: .Graph { states: 334, edges: 4584, .. } }
+    assert explored.verdict is
+        .Proved { stats: .Graph { states: 334, edges: 4584, .. } }
     assert spec.try_explore(max_depth: .Some(1)).verdict is .Bounded
     for model in [StackModel.Reverse, StackModel.IgnoreForbidden] {
         let mutant = verify.spec<StackModel, StackState, StackAction>(model)
         let verdict = mutant.try_explore(name: "layout", deadlock: true).verdict
-        verify.breaks("layout", verdict, kind: .Some(.Custom("transition"))).assert_caught()
+        verify.breaks("layout", verdict, kind: .Some(.Custom("transition")))
+            .assert_caught()
     }
 }
 
@@ -125,11 +170,18 @@ test "format stack fuzz" (seed: u64, mut t: std.Tape) {
         let end = 1 + t.pick(32)
         let delimiter = t.bool()
         let action = match t.pick(3) {
-            0 => StackAction.Enter(Slot { end: end.to_u32(), delimiter, indents: delimiter && t.bool() })
-            1 => StackAction.Leave { end: end.to_u32(), delimiter }
+            0 => StackAction.Enter(Slot {
+                end: end.to_u32(),
+                delimiter,
+                indents: delimiter && t.bool(),
+            }),
+            1 => StackAction.Leave { end: end.to_u32(), delimiter },
             _ => {
                 let rules = [Gap.Hard, Gap.Soft, Gap.Forbidden]
-                StackAction.Break { rule: rules[t.pick(3)], requested: t.bool() }
+                StackAction.Break {
+                    rule: rules[t.pick(3)],
+                    requested: t.bool(),
+                }
             }
         }
         s = transition(.Sound, s, action)
@@ -138,13 +190,21 @@ test "format stack fuzz" (seed: u64, mut t: std.Tape) {
 }
 
 test "format opens coincident groups longest first in every discovery order" {
-    let kinds = [GroupKind.Control { start: 0 }, GroupKind.Conditional, GroupKind.Receiver]
+    let kinds = [
+        GroupKind.Control { start: 0 },
+        GroupKind.Conditional,
+        GroupKind.Receiver,
+    ]
     for a in 0..3 {
         for b in 0..3 {
-            if a == b { continue }
+            if a == b {
+                continue
+            }
             let groups: Vec<LayoutGroup> = []
             let nodes: Vec<DocToken> = [DocToken {}]
-            for k in [a, b, 3 - a - b] { nest_group(mut groups, mut nodes, 0, 2 + k, kinds[k]) }
+            for k in [a, b, 3 - a - b] {
+                nest_group(mut groups, mut nodes, 0, 2 + k, kinds[k])
+            }
             let id = nodes[0].group
             for k in [2u64, 1u64, 0u64] {
                 assert id > 0
@@ -162,10 +222,18 @@ test "format gaps preserve blank lines only at selected breaks" {
         for space in [false, true] {
             for requested in [false, true] {
                 let split = rule is .Hard || rule is .Soft && requested
-                let flat = if space { Whitespace.Space } else { Whitespace.Tight }
-                for original in [Whitespace.Tight, Whitespace.Line, Whitespace.Blank] {
-                    let broken = if original is .Blank { Whitespace.Blank } else { Whitespace.Line }
-                    assert choose_gap(rule, requested, space, original) == (if split { broken } else { flat })
+                let flat =
+                    if space { Whitespace.Space } else { Whitespace.Tight }
+                for original
+                    in [Whitespace.Tight, Whitespace.Line, Whitespace.Blank]
+                {
+                    let broken = if original is .Blank {
+                        Whitespace.Blank
+                    } else {
+                        Whitespace.Line
+                    }
+                    assert choose_gap(rule, requested, space, original) ==
+                        (if split { broken } else { flat })
                 }
             }
         }
@@ -190,25 +258,40 @@ test "format exhausts nested comment ownership, comma edits and range stabilizat
                 for placement in 0..4 {
                     let head = ["", "// note\n", "\n// note\n", ""][placement]
                     let tail = if placement == 3 { "\n// note\n" } else { "" }
-                    let raw = "fn f(){\nouter(${head}inner(a$inner),b$outer$tail)}".replace("\n", eol)
+                    let raw =
+                        "fn f(){\nouter(${head}inner(a$inner),b$outer$tail)}".replace(
+                            "\n",
+                            eol,
+                        )
                     let body = match placement {
-                        0 => "outer(inner(a), b)"
-                        1 => "outer( // note\n        inner(a),\n        b,\n    )"
-                        2 => "outer(\n        // note\n        inner(a),\n        b,\n    )"
-                        _ => "outer(\n        inner(a),\n        b,\n        // note\n    )"
+                        0 => "outer(inner(a), b)",
+                        1 =>
+                            "outer( // note\n        inner(a),\n        b,\n    )",
+                        2 =>
+                            "outer(\n        // note\n        inner(a),\n        b,\n    )",
+                        _ =>
+                            "outer(\n        inner(a),\n        b,\n        // note\n    )",
                     }
                     let want = "fn f() {\n    $body\n}".replace("\n", eol)
                     let (tree, ts) = parse_source(raw, .File)?
                     let doc = document(raw, token_index(ts), ts, tree)
-                    if placement == 0 { assert doc.comments.is_empty() }
-                    else {
+                    if placement == 0 {
+                        assert doc.comments.is_empty()
+                    } else {
                         assert doc.comments.len() == 1
                         let note = doc.comments[0]
                         let span = ts[note.owner.to_u64()].span
                         let owner = raw[span.lo.to_u64()..span.hi.to_u64()]
-                        if placement == 1 { assert note.attachment is .Trailing && owner == "(" }
-                        if placement == 2 { assert note.attachment is .Leading && owner == "inner" }
-                        if placement == 3 { assert note.attachment is .Dangling && owner == "(" }
+                        if placement == 1 {
+                            assert note.attachment is .Trailing && owner == "("
+                        }
+                        if placement == 2 {
+                            assert note.attachment is .Leading
+                                && owner == "inner"
+                        }
+                        if placement == 3 {
+                            assert note.attachment is .Dangling && owner == "("
+                        }
                     }
                     let layout = resolve_layout(raw, ts, doc)?
                     let removed = 0u64
@@ -217,17 +300,23 @@ test "format exhausts nested comment ownership, comma edits and range stabilizat
                         if edit.remove { removed += 1 } else { appended += 1 }
                     }
                     let inner_drop = if inner == "," { 1u64 } else { 0u64 }
-                    assert removed == inner_drop + (if placement == 0 && outer == "," { 1 } else { 0 })
-                    assert appended == (if placement != 0 && outer == "" { 1 } else { 0 })
+                    assert removed ==
+                        inner_drop +
+                        (if placement == 0 && outer == "," { 1 } else { 0 })
+                    assert appended ==
+                        (if placement != 0 && outer == "" { 1 } else { 0 })
                     let result = format_bounded(raw, FORMAT_MAX_BYTES, .File)?
                     assert result.text == "$want$eol" && result.work.passes == 2
                     let prefix = "fn left( ){1}$eol$eol"
                     let suffix = "$eol${eol}fn right( ){2}"
                     let at = prefix.len() + 1
                     let edit = format_items("$prefix$raw$suffix", at, at + 1)?
-                    assert edit is .Some((span, text)) && span.lo.to_u64() == prefix.len()
-                        && span.hi.to_u64() == prefix.len() + raw.len() && text == want
-                    assert format_items("$prefix$want$suffix", at, at + 1)? is .None
+                    assert edit is .Some((span, text))
+                        && span.lo.to_u64() == prefix.len()
+                        && span.hi.to_u64() == prefix.len() + raw.len()
+                        && text == want
+                    assert format_items("$prefix$want$suffix", at, at + 1)? is
+                        .None
                     cases += 1
                 }
             }

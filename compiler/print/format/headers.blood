@@ -2,7 +2,12 @@ namespace blood.print
 
 /// Include the return type in the parameter decision. Effects and contracts
 /// hang together if the whole signature cannot fit at its declaration column.
-priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor, end: u64) {
+priv fn layout_header(
+    ts: [blood.SourceToken],
+    doc: Document,
+    mut cur: LayoutCursor,
+    end: u64,
+) {
     let start = cur.at
     let body = ts[end].kind is blood.Tok.Punct { p: .LBrace }
     let overflow = !signature_fits(ts, doc, cur, end)
@@ -11,77 +16,152 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCur
     let i = start
     let separate = false
     while i < end {
-        if doc.nodes[i].kind is .Signature || doc.nodes[i].kind is .Angles && i > start && ts[i - 1].kind is blood.Tok.Context { k: .Impl } {
+        if doc.nodes[i].kind is .Signature
+            || doc.nodes[i].kind is .Angles
+            && i > start
+            && ts[i - 1].kind is blood.Tok.Context { k: .Impl }
+        {
             params = i
         }
-        if !(cur.plan[i].reason is .Fit) { separate = true }
+        if !(cur.plan[i].reason is .Fit) {
+            separate = true
+        }
         if doc.nodes[i].clause || ts[i].kind is blood.Tok.Keyword { k: .For } {
             clauses.push(i)
-            if doc.nodes[i].comment || ts[i].kind is blood.Tok.Keyword { k: .Requires | .Ensures } || ts[i].kind is blood.Tok.Context { k: .Where } { separate = true }
+            if doc.nodes[i].comment
+                || ts[i].kind is blood.Tok.Keyword { k: .Requires | .Ensures }
+                || ts[i].kind is blood.Tok.Context { k: .Where }
+            {
+                separate = true
+            }
         }
         i = group_end(doc.nodes, i) + 1
     }
     // Keep a short void signature together. After a written result or
     // layer service list, give each effect row its own continuation.
-    if clauses.len() > 1 && params < end && group_end(doc.nodes, params) + 1 < clauses[0] { separate = true }
+    if clauses.len() > 1
+        && params < end
+        && group_end(doc.nodes, params) + 1 < clauses[0]
+    {
+        separate = true
+    }
     let stop = if clauses.is_empty() { end } else { clauses[0] }
-    let wrap_params = if stop == end { overflow } else { !signature_fits(ts, doc, cur, stop) }
-    if wrap_params && params < stop && group_end(doc.nodes, params) > params + 1 {
+    let wrap_params =
+        if stop == end { overflow } else { !signature_fits(ts, doc, cur, stop) }
+    if wrap_params
+        && params < stop
+        && group_end(doc.nodes, params) > params + 1
+    {
         cur.plan[params].reason = .Required
     }
     if !clauses.is_empty() && (separate || overflow) {
-        for at in clauses { cur.plan[at].line = true; cur.plan[at].until = end.to_u32() }
-        if body { cur.plan[end].line = true }
+        for at in clauses {
+            cur.plan[at].line = true;
+            cur.plan[at].until = end.to_u32()
+        }
+        if body {
+            cur.plan[end].line = true
+        }
     }
 }
 
 /// Decide at the body opener, while the final header continuation
 /// is still live. A closing parenthesis back at base can share the brace.
-priv fn finish_header(kind: GroupKind, ts: [blood.SourceToken], gap: Gap, mut cur: LayoutCursor) {
+priv fn finish_header(
+    kind: GroupKind,
+    ts: [blood.SourceToken],
+    gap: Gap,
+    mut cur: LayoutCursor,
+) {
     let at = cur.at
-    if !(kind is .Header | .Control) || !(ts[at].kind is blood.Tok.Punct { p: .LBrace }) || !(gap is .Soft) { return }
-    let hanging = !cur.hanging.is_empty() && cur.hanging[cur.hanging.len() - 1].0 == at
+    if !(kind is .Header | .Control)
+        || !(ts[at].kind is blood.Tok.Punct { p: .LBrace })
+        || !(gap is .Soft)
+    {
+        return
+    }
+    let hanging =
+        !cur.hanging.is_empty() && cur.hanging[cur.hanging.len() - 1].0 == at
     let wrapped = kind is .Control { start } && cur.line_start > start.to_u64()
-    let closed = cur.line_start + 1 == at && ts[cur.line_start].kind is blood.Tok.Punct { p: .RParen }
-    if hanging || wrapped && !closed { cur.plan[at].line = true }
+    let closed = cur.line_start + 1 == at
+        && ts[cur.line_start].kind is blood.Tok.Punct { p: .RParen }
+    if hanging || wrapped && !closed {
+        cur.plan[at].line = true
+    }
 }
 
-priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor, end: u64) {
+priv fn layout_choice(
+    ts: [blood.SourceToken],
+    doc: Document,
+    mut cur: LayoutCursor,
+    end: u64,
+) {
     let start = cur.at
-    if start > 0 && ts[start - 1].kind is blood.Tok.Keyword { k: .Else } { return }
+    if start > 0 && ts[start - 1].kind is blood.Tok.Keyword { k: .Else } {
+        return
+    }
     let reason = cur.plan[start].reason
     let at = start + 1
     while at < end {
-        if !(cur.plan[at].reason is .Fit) { reason = cur.plan[at].reason; break }
-        if doc.nodes[at].gap is .Hard { reason = .Required; break }
+        if !(cur.plan[at].reason is .Fit) {
+            reason = cur.plan[at].reason;
+            break
+        }
+        if doc.nodes[at].gap is .Hard {
+            reason = .Required;
+            break
+        }
         at = group_end(doc.nodes, at) + 1
     }
     let expand = !(reason is .Fit) || !line_fits(ts, doc, cur, end)
-    if !expand { return }
+    if !expand {
+        return
+    }
     let i = start + 1
     while i < end {
-        if doc.nodes[i].kind is .Choice && cur.plan[i].reason is .Fit { cur.plan[i].reason = .Required }
+        if doc.nodes[i].kind is .Choice && cur.plan[i].reason is .Fit {
+            cur.plan[i].reason = .Required
+        }
         i = group_end(doc.nodes, i) + 1
     }
 }
 
-priv fn layout_value(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor) {
+priv fn layout_value(
+    ts: [blood.SourceToken],
+    doc: Document,
+    mut cur: LayoutCursor,
+) {
     let i = cur.at
     let node = doc.nodes[i]
-    if !(node.gap is .Soft) || cur.plan[i].line { return }
+    if !(node.gap is .Soft) || cur.plan[i].line {
+        return
+    }
     let end = cur.plan[i].until.to_u64()
     if node.guard {
         // Prefer moving the guard together with a short arm, but only
         // when the whole line fits at the new indent.
-        if end + 1 < ts.len && ts[end].kind is blood.Tok.Punct { p: .FatArrow } && doc.nodes[end + 1].value {
+        if end + 1 < ts.len
+            && ts[end].kind is blood.Tok.Punct { p: .FatArrow }
+            && doc.nodes[end + 1].value
+        {
             let after = doc.nodes[end + 1].until.to_u64()
-            if after > end + 1 && flat_value(ts, doc, cur.plan, end + 1, after) {
-                let width = flat_through(ts, doc, cur.plan, after) - doc.sizes[i].flat + doc.sizes[i].width.to_u64()
-                if fits(indent_width(continuation_indent(cur)), width) { end = after }
+            if after > end + 1
+                && flat_value(ts, doc, cur.plan, end + 1, after)
+            {
+                let width = flat_through(ts, doc, cur.plan, after) -
+                    doc.sizes[i].flat +
+                    doc.sizes[i].width.to_u64()
+                if fits(indent_width(continuation_indent(cur)), width) {
+                    end = after
+                }
             }
         }
         cur.plan[i].line = !line_fits(ts, doc, cur, end)
-    } else if node.value && end > i && !node.comment && value_needs_line(ts, doc, cur, end) {
+    } else if node.value
+        && end > i
+        && !node.comment
+        && value_needs_line(ts, doc, cur, end)
+    {
         cur.plan[i].line = true
     }
 }

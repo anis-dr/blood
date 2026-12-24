@@ -11,7 +11,7 @@ Work in a Git worktree with its own store, and record its files once:
 blood load --stage-only .
 ```
 
-- `--stage-only` skips checking, so it's quick. `blood load .` checks the whole workspace.
+- `--stage-only` skips checks. `blood load .` checks the whole workspace.
 - The store is in `.blood/`; `--db DIR` puts it somewhere else. Keep it between runs: a warm store is
   what makes the next check fast.
 - In this repository, Blood uses the `std/` you're editing, not the copy that ships with your compiler.
@@ -27,9 +27,8 @@ blood load --stage-only .
    blood test -k 'name' path/to/file_tests.blood
    ```
 
-2. Run `blood check PATH` and `blood lint PATH` on what you changed. `blood lint --fix --dry-run`
-   shows the fixes it can make for you, and `tools/lint-ratchet.sh` compares findings with a base
-   commit.
+2. Run `blood check PATH` and `blood lint PATH` on changed files. Preview fixes with
+   `blood lint --fix --dry-run`. Compare findings with a base commit using `tools/lint-ratchet.sh`.
 3. If you touched the driver, code generation, linking or the runtime, build the compiler and try it:
 
    ```sh
@@ -52,10 +51,10 @@ blood load --stage-only .
 - **New syntax waits for a release.** `std/` and `compiler/` must build with the older compiler pinned
   in `.github/release/seed.json`, so a feature you add today can't be used there until the next
   release is pinned.
-- **Compile-time code** runs in the interpreter, or from a cached native library on Linux x86-64, macOS
-  arm64 and Windows x86-64. There, `BLOOD_COMPTIME_NATIVE=1` builds a missing library first,
-  `BLOOD_COMPTIME_NATIVE=0` always interprets, and `BLOOD_COMPTIME_DIFF=1` (which wins over both) runs
-  both ways and refuses any difference.
+- **Compile-time code** runs in the interpreter by default. On Linux x86-64, macOS arm64 and Windows
+  x86-64, `BLOOD_COMPTIME_NATIVE=1` runs supported code natively (reusing or building a cached
+  library), `BLOOD_COMPTIME_NATIVE=0` (or any value other than `1`) interprets, and
+  `BLOOD_COMPTIME_DIFF=1` (which wins) runs supported code both ways and rejects mismatched outcomes.
 - **Numbers need context.** Give the compiler version and the machine with every measurement.
 - **Something annoyed you?** File a GitHub issue labelled `pain` before you work around it.
 
@@ -69,8 +68,7 @@ blood load --stage-only .
   `--engine`. When it fails again, fix the bug and keep the token in a regression test
   (`std.tape.decode_token` and `std.Tape.replaying_strict`). When it passes, the test depends on
   thread timing or on something outside it. Find that; don't add a retry or a sleep.
-- `--failed` reruns the last failures, `--last` prints the last report, and `--slowest N` lists the
-  slowest tests.
+- `--failed` reruns failures. `--last` prints the report. `--slowest N` lists slow tests.
 - [Test the formatter](formatter.md#checking-the-source-formatter)
 
 ## Build options
@@ -91,8 +89,8 @@ On Linux and macOS, a program that runs with ASan skips the runtime's cache of f
 freed block is reported. You don't need `BLOOD_RT_NOCACHE=1`, and `BLOOD_RT_NOCACHE=0` doesn't turn the
 cache back on. `blood test --tsan` sets the switch for you; set it yourself to run a `--tsan` build.
 
-Static libraries build for Linux (GNU and musl) and for Apple arm64: macOS 15, iOS 17, Mac Catalyst 17,
-tvOS 17, visionOS 1 and watchOS 26 (10 in the simulator), or newer.
+Static libraries build for Linux (GNU and musl) and for Apple arm64: macOS 15, iOS 17.4, Mac Catalyst 17.4,
+tvOS 17.4, visionOS 1.1 and watchOS 26 (10.4 in the simulator), or newer.
 
 ## Look things up
 

@@ -3,22 +3,37 @@ namespace blood.print
 /// One source style for the command, editor and project templates.
 /// The indentation string is all spaces, so its byte length is its width.
 priv struct FormatPolicy {
-    priv indent: str
-    priv columns: u64
-    priv blank_lines: u64
-    priv nested_columns: u64
-    priv row_item_columns: u64
-    priv leading: [blood.Punct; 4]
+    priv indent: str,
+    priv columns: u64,
+    priv blank_lines: u64,
+    priv nested_columns: u64,
+    priv row_item_columns: u64,
+    priv leading: [blood.Punct; 4],
 }
 
-priv const STYLE: FormatPolicy = FormatPolicy { indent: "    ", columns: 80, blank_lines: 1, nested_columns: 56, row_item_columns: 12, leading: [.And, .Or, .Pipe, .Coalesce] }
+priv const STYLE: FormatPolicy = FormatPolicy {
+    indent: "    ",
+    columns: 80,
+    blank_lines: 1,
+    nested_columns: 56,
+    row_item_columns: 12,
+    leading: [.And, .Or, .Pipe, .Coalesce],
+}
 
 /// Mandatory breaks take priority over fitting a group at its actual column.
 @derive(Copy)
-priv enum BreakReason { Fit, Child, Required }
+priv enum BreakReason {
+    Fit,
+    Child,
+    Required,
+}
 
 priv fn group_rule(kind: LayoutKind, trailing: bool) -> BreakReason {
-    if kind is .Block | .Arms || kind is .Concurrent && trailing { .Required } else { .Fit }
+    if kind is .Block | .Arms || kind is .Concurrent && trailing {
+        .Required
+    } else {
+        .Fit
+    }
 }
 
 priv fn comma_list(kind: LayoutKind) -> bool {
@@ -31,31 +46,64 @@ priv fn optional_comma(kind: LayoutKind) -> bool {
 
 priv fn operator_leads(kind: blood.Tok) -> bool {
     if kind is blood.Tok.Punct { p } {
-        for op in STYLE.leading { if op == p { return true } }
+        for op in STYLE.leading {
+            if op == p {
+                return true
+            }
+        }
     }
     false
 }
 
 /// Describe the built-in rules. There are no per-project overrides.
 pub fn format_config() -> str {
-    let out = "indent = ${indent_width(1)} spaces\ncolumns = ${STYLE.columns} (soft)\nblank_lines = ${STYLE.blank_lines} (maximum)\n"
-    for pair in [("records", LayoutKind.Record), ("calls", LayoutKind.Call), ("lists", LayoutKind.List),
-        ("signatures", LayoutKind.Signature), ("tuples", LayoutKind.Tuple), ("generics", LayoutKind.Angles),
-        ("blocks", LayoutKind.Block), ("concurrent_arms", LayoutKind.Concurrent)] {
-        let rule = if group_rule(pair.1, false) is .Required { "multiline when nonempty" }
-            else if group_rule(pair.1, true) is .Required { "multiline with a trailing comma" }
-            else { "inline when it fits" }
+    let out =
+        "indent = ${indent_width(1)} spaces\ncolumns = ${STYLE.columns} (soft)\nblank_lines = ${STYLE.blank_lines} (maximum)\n"
+    for pair in [
+        ("records", LayoutKind.Record),
+        ("calls", LayoutKind.Call),
+        ("lists", LayoutKind.List),
+        ("signatures", LayoutKind.Signature),
+        ("tuples", LayoutKind.Tuple),
+        ("generics", LayoutKind.Angles),
+        ("blocks", LayoutKind.Block),
+        ("concurrent_arms", LayoutKind.Concurrent),
+    ]
+    {
+        let rule = if group_rule(pair.1, false) is .Required {
+            "multiline when nonempty"
+        } else if group_rule(pair.1, true) is .Required {
+            "multiline with a trailing comma"
+        } else {
+            "inline when it fits"
+        }
         out.push("${pair.0} = $rule\n")
     }
-    out.push("width = Unicode display cells\nassignments = break after = if the value fits on the next line\n")
-    out.push("conditionals = expand else if ladders\nnested_groups = split calls and records over ${STYLE.nested_columns} columns with multiple nested groups\n")
-    out.push("guards = break before if when the guard overflows\ncontrol_headers = keep ) { at base indent, move { below a hanging header\n")
-    out.push("arrays = pack comma-separated atoms including signed numbers up to ${STYLE.row_item_columns} columns per item\n")
-    out.push("declarations = blank line between top-level declarations except consecutive constants or aliases\n")
-    out.push("docs = one optional prefix space, preserve content\nexclude = // fmt: skip before one top-level declaration\n")
-    out.push("optional_commas = omit trailing commas inline, keep newline separators in calls\n")
+    out.push(
+        "width = Unicode display cells\nassignments = break after = if the value fits on the next line\n"
+    )
+    out.push(
+        "conditionals = expand else if ladders\nnested_groups = split calls and records over ${STYLE.nested_columns} columns with multiple nested groups\n"
+    )
+    out.push(
+        "guards = break before if when the guard overflows\ncontrol_headers = keep ) { at base indent, move { below a hanging header\n"
+    )
+    out.push(
+        "arrays = pack comma-separated atoms including signed numbers up to ${STYLE.row_item_columns} columns per item\n"
+    )
+    out.push(
+        "declarations = blank line between top-level declarations except consecutive constants or aliases\n"
+    )
+    out.push(
+        "docs = one optional prefix space, preserve content\nexclude = // fmt: skip before one top-level declaration\n"
+    )
+    out.push(
+        "optional_commas = omit trailing commas inline, keep newline separators in calls\n"
+    )
     out.push("operators = break before")
-    for op in STYLE.leading { out.push(" ${punct_text(op)}") }
+    for op in STYLE.leading {
+        out.push(" ${punct_text(op)}")
+    }
     out.push(", otherwise after, subject to grammar and comments\n")
     out
 }

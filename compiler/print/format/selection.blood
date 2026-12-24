@@ -2,85 +2,152 @@ namespace blood.print
 
 @derive(Copy)
 priv struct ItemSelection {
-    priv first_token: u64
-    priv last: u64
-    priv start: u64
-    priv suffix: u64
-    priv leading: u64
-    priv trailing: u64
+    priv first_token: u64,
+    priv last: u64,
+    priv start: u64,
+    priv suffix: u64,
+    priv leading: u64,
+    priv trailing: u64,
 }
 
 /// Expand a byte range to complete top-level declarations, including their
 /// docs, indentation and a missing separator at either edge. Leave comments outside
 /// those declarations in the original buffer.
-pub fn format_items(src: str, lo: u64, hi: u64) -> Option<(blood.TextSpan, str)> fails { blood.Rejected } {
-    if src.len() > FORMAT_MAX_BYTES { fail blood.parse_gap(0, "source exceeds format byte limit") }
-    if hi < lo || hi > src.len() { return .None }
+pub fn format_items(src: str, lo: u64, hi: u64) -> Option<(blood.TextSpan, str)>
+    fails { blood.Rejected }
+{
+    if src.len() > FORMAT_MAX_BYTES {
+        fail blood.parse_gap(0, "source exceeds format byte limit")
+    }
+    if hi < lo || hi > src.len() {
+        return .None
+    }
     let (tree, ts) = parse_source(src, .File)?
     let index = token_index(ts)
     let first = tree.items.len()
     let last = 0u64
     for i in 0..tree.items.len() {
         let span = tree.items[i].span
-        if span.hi.to_u64() <= lo { continue }
+        if span.hi.to_u64() <= lo {
+            continue
+        }
         let token = declaration_start(ts, token_at(index, span.lo))
         let at = item_indent(src, ts[token].span.lo.to_u64())
-        if at >= hi && (hi > lo || at > lo) { break }
-        if skip_declaration(src, ts, token) { continue }
-        if first > i { first = i }
+        if at >= hi && (hi > lo || at > lo) {
+            break
+        }
+        if skip_declaration(src, ts, token) {
+            continue
+        }
+        if first > i {
+            first = i
+        }
         last = i
     }
-    if first >= tree.items.len() { return .None }
-    let first_token = declaration_start(ts, token_at(index, tree.items[first].span.lo))
+    if first >= tree.items.len() {
+        return .None
+    }
+    let first_token =
+        declaration_start(ts, token_at(index, tree.items[first].span.lo))
     let start = item_indent(src, ts[first_token].span.lo.to_u64())
     let end = tree.items[last].span.hi.to_u64()
     let leading = if first_token > 0 {
         let prev = ts[first_token - 1].span.hi
-        let separate = first == 0 || prev > tree.items[first - 1].span.hi || separate_items(tree.items[first - 1], tree.items[first])
+        let separate = first == 0
+            || prev > tree.items[first - 1].span.hi
+            || separate_items(tree.items[first - 1], tree.items[first])
         missing_breaks(src, prev.to_u64(), start, separate)
-    } else { 0u64 }
+    } else {
+        0u64
+    }
     let next = end
-    while next < src.len() && (src.byte(next) == ' ' || src.byte(next) == '\t') { next += 1 }
+    while next < src.len()
+        && (src.byte(next) == ' ' || src.byte(next) == '\t')
+    {
+        next += 1
+    }
     let following = token_at(index, tree.items[last].span.hi)
-    let trailing = if next == src.len() { 1u64 } else if ts[following].kind is blood.Tok.Keyword { k: .Namespace } {
+    let trailing = if next == src.len() {
+        1u64
+    } else if ts[following].kind is blood.Tok.Keyword { k: .Namespace } {
         missing_breaks(src, end, ts[following].span.lo.to_u64(), true)
     } else if last + 1 < tree.items.len() {
-        missing_breaks(src, end, ts[following].span.lo.to_u64(), separate_items(tree.items[last], tree.items[last + 1]))
-    } else { 0u64 }
-    if trailing > 0 { end = next }
+        missing_breaks(
+            src,
+            end,
+            ts[following].span.lo.to_u64(),
+            separate_items(tree.items[last], tree.items[last + 1]),
+        )
+    } else {
+        0u64
+    }
+    if trailing > 0 {
+        end = next
+    }
     let suffix = src.len() - end
-    let items = ItemSelection { first_token, last, start, suffix, leading, trailing }
-    let result = format_parsed(src, FORMAT_MAX_BYTES, .File, move tree, move ts, .Some(items))?
+    let items =
+        ItemSelection { first_token, last, start, suffix, leading, trailing }
+    let result = format_parsed(
+        src,
+        FORMAT_MAX_BYTES,
+        .File,
+        move tree,
+        move ts,
+        .Some(items),
+    )?
     let text = move result.text
-    if text == src { return .None }
-    .Some((blood.TextSpan { lo: start.to_u32(), hi: end.to_u32() }, text[start..text.len() - suffix].clone()))
+    if text == src {
+        return .None
+    }
+    .Some((
+        blood.TextSpan { lo: start.to_u32(), hi: end.to_u32() },
+        text[start..text.len() - suffix].clone(),
+    ))
 }
 
 /// Render only the selected declarations. Translate their comma edits to
 /// document token indices so the ordinary whole-file syntax and stability
 /// checks cover the splice and its neighbors on every pass.
-priv fn render_items(src: str, tree: blood.Surface, ts: [blood.SourceToken], items: ItemSelection, limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
+priv fn render_items(
+    src: str,
+    tree: blood.Surface,
+    ts: [blood.SourceToken],
+    items: ItemSelection,
+    limit: u64,
+    eol: str,
+) -> SourceLayout
+    fails { blood.Rejected }
+{
     // Unedited prefix tokens keep their indices across passes.
     let lo = ts[items.first_token].span.lo
     let hi = tree.items[items.last].span.hi
     let body = src[lo.to_u64()..hi.to_u64()]
     let (part, tokens) = parse_source(body, .File)?
-    let out = render_source(body, tokens, part, token_index(tokens), limit, eol)?
+    let out =
+        render_source(body, tokens, part, token_index(tokens), limit, eol)?
     let base = items.first_token.to_u32()
-    for comma in mut out.commas { comma.at += base }
+    for comma in mut out.commas {
+        comma.at += base
+    }
     let end = out.text.len() - eol.len()
     let text = std.mem.take(mut out.text)
     push_source(mut out, 0, src[0..items.start])?
-    for _ in 0..items.leading { push_source(mut out, 0, eol)? }
+    for _ in 0..items.leading {
+        push_source(mut out, 0, eol)?
+    }
     push_source(mut out, 0, text[0..end])?
-    for _ in 0..items.trailing { push_source(mut out, 0, eol)? }
+    for _ in 0..items.trailing {
+        push_source(mut out, 0, eol)?
+    }
     push_source(mut out, 0, src[src.len() - items.suffix..src.len()])?
     out
 }
 
 priv fn item_indent(text: str, offset: u64) -> u64 {
     let at = offset
-    while at > 0 && (text.byte(at - 1) == ' ' || text.byte(at - 1) == '\t') { at -= 1 }
+    while at > 0 && (text.byte(at - 1) == ' ' || text.byte(at - 1) == '\t') {
+        at -= 1
+    }
     at
 }
 
@@ -92,9 +159,13 @@ priv fn missing_breaks(src: str, lo: u64, hi: u64, separate: bool) -> u64 {
     while i < hi && need > 0 {
         let b = src.byte(i)
         if b == '\n' || b == '\r' {
-            if b == '\r' && i + 1 < hi && src.byte(i + 1) == '\n' { i += 1 }
+            if b == '\r' && i + 1 < hi && src.byte(i + 1) == '\n' {
+                i += 1
+            }
             need -= 1
-        } else if b != ' ' && b != '\t' { return 0 }
+        } else if b != ' ' && b != '\t' {
+            return 0
+        }
         i += 1
     }
     need
