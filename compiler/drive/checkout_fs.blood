@@ -329,9 +329,29 @@ pub fn CheckedCheckoutWriter.read_writable_at(parent: std.os.DirFd, base: str, m
     Result.Ok(CheckedCheckoutFile.from_stat(move text, st))
 }
 
+/// Only the two operations that publish bytes vary. All callers use the
+/// same descriptor-relative validation, syncing and cleanup.
+priv service CheckoutPublish {
+    fn write(fd: std.os.Fd, bytes: [u8]) fails { std.os.Errno }
+    fn rename(parent: std.os.DirFd, temp: [u8], base: [u8]) fails { std.os.Errno }
+}
+
+priv layer PosixCheckoutPublish: CheckoutPublish needs { std.os.Libc } {
+    fn write(fd: std.os.Fd, bytes: [u8]) fails { std.os.Errno } {
+        std.os.write_all(fd, bytes)?
+    }
+    fn rename(parent: std.os.DirFd, temp: [u8], base: [u8]) fails { std.os.Errno } {
+        parent.rename_at_bytes(temp, parent, base)?
+    }
+}
+
 /// Replaces `base` with `replacement` via atomic rename after checking that `orig`'s metadata still matches immediately before the rename; callers needing a strict conditional update must serialize concurrent writers.
 /// POSIX-only; callers on Windows/WASM use `k2_replace_regular_file` / `std.sys.Fs.write_os`.
 pub fn CheckedCheckoutWriter.replace_at(w: CheckedCheckoutWriter, parent: std.os.DirFd, base: str, orig: CheckedCheckoutFile, replacement: str) -> CheckoutReplaceOutcome needs { std.os.Libc, std.sys.Fs } {
+    provide { PosixCheckoutPublish } { checkout_publish_at(w, parent, base, orig, replacement) }
+}
+
+priv fn checkout_publish_at(w: CheckedCheckoutWriter, parent: std.os.DirFd, base: str, orig: CheckedCheckoutFile, replacement: str) -> CheckoutReplaceOutcome needs { std.os.Libc, std.sys.Fs, CheckoutPublish } {
     if std.os.target() is .Windows | .Wasm { return CheckoutReplaceOutcome.Failed { why: CHECKOUT_UNSUPPORTED_MSG } }
     if !checkout_leaf_valid(base) {
         return CheckoutReplaceOutcome.Failed { why: "refused to write (invalid file name)" }
@@ -359,7 +379,7 @@ pub fn CheckedCheckoutWriter.replace_at(w: CheckedCheckoutWriter, parent: std.os
             Result.Ok(fd) => move fd
         }
         let io_err: Option<i32> = try {
-            std.os.write_all(tmp_fd, out_bytes.view_of())?
+            CheckoutPublish.write(tmp_fd, out_bytes.view_of())?
             if orig.mode_to_apply() is Option.Some(mode) { std.os.fchmod(tmp_fd.borrow().raw, mode)? }
             std.os.sync(tmp_fd)?
             Option<i32>.None
@@ -402,7 +422,7 @@ pub fn CheckedCheckoutWriter.replace_at(w: CheckedCheckoutWriter, parent: std.os
             }
         }
         let ren_err: Option<i32> = try {
-            parent.rename_at_bytes(tmp_bytes.view_of(), parent, base_bytes.view_of())?
+            CheckoutPublish.rename(parent, tmp_bytes.view_of(), base_bytes.view_of())?
             Option<i32>.None
         } catch {
             std.os.Errno { code } => Option<i32>.Some(code)

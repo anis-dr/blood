@@ -18,12 +18,20 @@ priv fn exec_fmt(request: FmtRequest) -> (str, u8) needs { std.sys.Fs, std.sys.E
             let src = bytes_to_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return ("fmt: stdin is not UTF-8\n", 2)
             fmt_stdin(fmt_resolve_buffer(buffer), src, mode, fragment)
         }
-        .Files { paths, mode } => fmt_paths(paths, mode)
+        .Files { paths, mode } => provide { PosixCheckoutPublish } { fmt_paths(paths, mode) }
     }
 }
 
+priv fn fmt_absolute(cwd: str, path: str) -> str {
+    // macOS exposes these system directories through symlinks.
+    if std.os.target() is .MacOs && (path.starts_with("/tmp/") || path.starts_with("/var/") || path == "/tmp" || path == "/var") {
+        return "/private$path"
+    }
+    std.path.join_in(std.path.host_flavor(), cwd, path)
+}
+
 /// A batch reports every refusal. A refusal outranks pending edits.
-priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
+priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.os.Libc, CheckoutPublish } {
     let patch = mode is .Diff
     let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? return ("fmt: cannot determine working directory\n", 2) }
     let pending: Vec<str> = []
@@ -33,11 +41,7 @@ priv fn fmt_paths(paths: [str], mode: FmtMode) -> (str, u8) needs { std.sys.Fs, 
     let code = 0u8
     for path in paths {
         if path.is_empty() { return ("fmt: empty path\n", 2) }
-        // Use the physical system directories for macOS's standard aliases.
-        let absolute = if std.os.target() is .MacOs && (path.starts_with("/tmp/") || path.starts_with("/var/") || path == "/tmp" || path == "/var") {
-            "/private$path"
-        } else { std.path.join_in(std.path.host_flavor(), cwd, path) }
-        pending.push(absolute)
+        pending.push(fmt_absolute(cwd, path))
     }
     let i = 0u64
     while i < pending.len() {
@@ -62,10 +66,11 @@ priv fn fmt_stored_path(path: str, stat: std.sys.Stat) -> Option<str> needs { st
     let held = std.sys.Fs.stat_fd(fd) ?? return .None
     let .Some(id) = stat.file_id() else { return .None }
     if held.kind != stat.kind || held.file_id() != .Some(id) { return .None }
+    if std.sys.Fs.native_fd(fd) is .None { return .Some(path.clone()) }
     std.sys.Fs.darwin_path(fd)
 }
 
-priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, mut rules: FormatIgnores, mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.os.Libc } {
+priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut seen: Set<str>, mut rules: FormatIgnores, mode: FmtMode) -> (str, u8) needs { std.sys.Fs, std.os.Libc, CheckoutPublish } {
     let patch = mode is .Diff
     let flavor = std.path.host_flavor()
     // Validate every directory component before lexical normalization can
@@ -82,11 +87,9 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
             if !std.path.is_sep_in(flavor, raw.byte(i)) || std.path.is_sep_in(flavor, raw.byte(i - 1)) { continue }
             if flavor is .Windows && i == 2 && raw.byte(1) == ':' { continue }
             let parent = raw[0..i]
-            match ws_kind_at(parent) {
-                .Some(.Dir) => ()
-                .Some(.Symlink) => return ("fmt: $raw contains a symbolic link\n", 2)
-                _ => return ("fmt: $parent is not an accessible directory\n", 2)
-            }
+            let stat = std.sys.Fs.lstat(parent) ?? return ("fmt: $parent is not an accessible directory\n", 2)
+            if stat.kind is .Symlink { return ("fmt: $raw contains a symbolic link\n", 2) }
+            if !(stat.kind is .Dir) { return ("fmt: $parent is not an accessible directory\n", 2) }
         }
     }
     let clean = std.path.normalize_in(flavor, raw)
@@ -136,19 +139,30 @@ priv fn fmt_path(cwd: str, raw: str, explicit: bool, mut pending: Vec<str>, mut 
         if file.read() != .Some(bytes) || !k2_replace_regular_file(clean, out) { return ("fmt: cannot replace $path\n", 2) }
     } else {
         let base = std.path.file_name(clean) ?? return ("fmt: invalid path $path\n", 2)
+        let dir = std.path.parent_in(flavor, clean) ?? return ("fmt: invalid path $path\n", 2)
+        let probe = std.sys.Fs.open(dir, .ReadNonBlockNoFollow) ?? return ("fmt: cannot open directory $dir\n", 2)
+        defer std.sys.close_quiet(move probe)
+        if !std.sys.Fs.allow_native_child_mutations(probe) || std.sys.Fs.native_fd(probe) is .None {
+            return ("fmt: cannot replace $path\n", 2)
+        }
+        let held = std.sys.Fs.stat_fd(probe) ?? return ("fmt: cannot inspect $dir\n", 2)
         let parts = clean[1..clean.len()].clone().split("/")
         let parent = match CheckedCheckoutWriter.open_parent("/", parts) {
             .Ok(dir) => move dir
             .Err(why) => return ("fmt: $path: $why\n", 2)
         }
         defer std.os.DirFd.close_quiet(move parent)
+        let opened = parent.borrow().fstat() ?? return ("fmt: cannot inspect $dir\n", 2)
+        if held.file_id() is .None || held.file_id() != std.sys.stat_meta(opened).file_id() {
+            return ("fmt: directory changed while formatting $path\n", 2)
+        }
         let original = match CheckedCheckoutWriter.read_writable_at(parent, base, .Some(blood.print.FORMAT_MAX_BYTES)) {
             .Ok(f) => f
             .Err(why) => return ("fmt: $path: $why\n", 2)
         }
         if original.text != src { return ("fmt: $path changed while formatting\n", 2) }
         let writer = CheckedCheckoutWriter { temp_prefix: ".blood-fmt" }
-        match writer.replace_at(parent, base, original, out) {
+        match checkout_publish_at(writer, parent, base, original, out) {
             .Stale => return ("fmt: $path changed while formatting\n", 2)
             .Failed { why } => return ("fmt: $path: $why\n", 2)
             .Published { sync_errno: .Some(err) } => return ("fmt: wrote $path but directory sync failed ($err)\n", 2)
@@ -164,18 +178,42 @@ priv enum BufferSelection {
     Refuse { why: str }
 }
 
-/// Read metadata and ignore files only. The caller owns the overlay bytes.
-priv fn fmt_resolve_buffer(buffer: blood.drive_core.FormatBuffer) -> BufferSelection needs { std.sys.Fs, std.os.Libc } {
-    let .File { path } = buffer else { return .Format { path: buffer.path() } }
-    let stored = path.clone()
-    if std.os.target() is .MacOs && (try std.sys.Fs.lstat(stored)) is .Ok(stat)
-        && stat.kind is .File && fmt_stored_path(stored, stat) is .Some(name) {
-        stored = name.clone()
+/// Unsaved files can live beneath a directory alias. Resolve the longest
+/// existing prefix without following links, keeping the user's new names.
+priv fn fmt_overlay_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let last: Option<(u64, std.sys.Stat)> = .None
+    for i in 1..=path.len() {
+        if i < path.len() && path.byte(i) != '/' { continue }
+        let stat = try { std.sys.Fs.lstat(path[0..i])? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                // A lexical ".." could return to an unchecked alias or link.
+                for part in path[i..path.len()].clone().split("/") {
+                    if part == ".." { return .None }
+                }
+                break
+            }
+            std.sys.IoError { .. } => return .None
+        }
+        if !(stat.kind is .Dir) && !(i == path.len() && stat.kind is .File) { return .None }
+        last = .Some((i, stat))
     }
-    let flavor = std.path.host_flavor()
+    let .Some((end, stat)) = last else { return .Some(path.clone()) }
+    let name = fmt_stored_path(path[0..end].clone(), stat) ?? return .None
+    let suffix = path[end..path.len()]
+    .Some("$name$suffix")
+}
+
+/// Read metadata and ignore files only. The caller owns the overlay bytes.
+priv fn fmt_resolve_buffer(buffer: blood.drive_core.FormatBuffer) -> BufferSelection needs { std.sys.Fs } {
+    let .File { path } = buffer else { return .Format { path: buffer.path() } }
     let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? return .Refuse { why: "cannot determine working directory" } }
+    let stored = fmt_absolute(cwd, path)
+    if std.os.target() is .MacOs {
+        stored = fmt_overlay_path(stored) ?? return .Refuse { why: "cannot resolve stored path $path" }
+    }
+    stored = std.path.normalize_in(std.path.host_flavor(), stored)
     let rules = FormatIgnores {}
-    match fmt_ignored(mut rules, std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, stored))) {
+    match fmt_ignored(mut rules, stored) {
         .Ok(true) => .Ignore
         .Ok(false) => .Format { path: .Some(stored) }
         .Err(why) => .Refuse { why: why.clone() }

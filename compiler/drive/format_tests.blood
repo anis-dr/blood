@@ -1,7 +1,7 @@
 namespace blood.drive
 
 test "eval-dx: fmt checks without writing, commits once and refuses invalid source" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PosixCheckoutPublish } {
         let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(tmp.path(), "test.blood")
@@ -22,7 +22,7 @@ test "eval-dx: fmt checks without writing, commits once and refuses invalid sour
 }
 
 test "fmt walks paths once including build sources and validates manifests without a store" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PosixCheckoutPublish } {
         let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -55,13 +55,12 @@ test "fmt walks paths once including build sources and validates manifests witho
 }
 
 test "fmt validates raw path components before normalizing in every mode" {
-    provide { std.sys.Host, std.os.Libc } {
-        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
+    provide { std.sys.MemFs, std.os.Libc, PosixCheckoutPublish } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
         let file = "$root/a.blood"
         std.sys.write_text(file, "fn f(){1}")?
-        std.os.mkdir_all("$root/sub")?
+        std.sys.Fs.make_dir_all("$root/sub")?
         for bad in ["$root/missing/..", "$file/..", "$file/", "$file/.", "$file/../a.blood", "$root/missing/../a.blood"] {
             assert fmt_paths([bad.clone()], .Check).1 == 2
             assert fmt_paths([bad.clone()], .Diff).1 == 2
@@ -73,7 +72,7 @@ test "fmt validates raw path components before normalizing in every mode" {
 }
 
 test "fmt emits portable patch labels or refuses ambiguous paths" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PosixCheckoutPublish } {
         for label in ["a b.blood", "\"λ\".blood", "a \"λ\".blood"] {
             let (text, code) = fmt_text(.Some(label.clone()), "fn f(){1}", .Diff)
             assert code == 1 && text.starts_with("--- a/$label\t\n+++ b/$label\t\n")
@@ -111,7 +110,7 @@ test "fmt stdin skips script and doc lines for dispatch but validates the comple
 
 test "fmt uses stored macOS names for manifests, directory aliases and hard links" {
     if !(std.os.target() is .MacOs) { return }
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, PosixCheckoutPublish } {
         let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -122,6 +121,8 @@ test "fmt uses stored macOS names for manifests, directory aliases and hard link
         let parent = std.os.DirFd.open_dir(dir)?
         defer std.os.DirFd.close_quiet(move parent)
         parent.link_at_bytes(b"a.blood", parent, b"hard.blood", 0)?
+        let (links, status) = fmt_paths(["$dir/a.blood", "$dir/hard.blood"], .Check)
+        assert status == 1 && links.contains("/a.blood\n") && links.contains("/hard.blood\n")
         std.sys.Fs.symlink("a.blood", "$dir/link.blood")?
         assert fmt_paths(["$dir/link.blood"], .Write).1 == 2
         let alias = fmt_resolve_buffer(.File { path: "$dir/Package.blood" })
@@ -142,11 +143,38 @@ test "fmt uses stored macOS names for manifests, directory aliases and hard link
     }
 }
 
-test "fmt checks one file without writing and distinguishes a dash file from stdin" {
+test "fmt named stdin and LSP match existing ancestors of unsaved macOS paths" {
+    if !(std.os.target() is .MacOs) { return }
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/Samples")?
+        std.sys.write_text("$root/.bloodfmtignore", "Samples/\n")?
+        std.sys.Fs.symlink("Samples", "$root/link")?
+        assert fmt_resolve_buffer(.File { path: "$root/link/new.blood" }) is .Refuse
+        assert fmt_resolve_buffer(.File { path: "$root/missing/../link/new.blood" }) is .Refuse
+        let insensitive = std.sys.Fs.exists("$root/samples")?
+        for dir in ["Samples", "samples"] {
+            for leaf in ["new.blood", "new/package.blood"] {
+                let path = "$root/$dir/$leaf"
+                let src = if leaf == "new.blood" { "fn f(){1}" } else { "Package{name:\"demo\"}" }
+                let doc = lt_doc(blood.lsp.path_to_uri(path)?, 1, src.clone())
+                let buffer = fmt_resolve_buffer(.File { path: path.clone() })
+                let ignored = dir == "Samples" || insensitive
+                assert (buffer is .Ignore) == ignored
+                let (out, code) = fmt_stdin(buffer, src, .Write, false)
+                assert code == 0 && (out == src) == ignored
+                assert lsp_format_edits(doc, .Utf16, .None).is_empty() == ignored
+            }
+        }
+    }
+}
+
+test "fmt checks one file without writing and distinguishes a dash file from stdin" {
+    provide { std.sys.MemFs, std.os.Libc, std.sys.SystemStdio, std.sys.SystemEnv, PosixCheckoutPublish } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
         let path = "$root/-"
         let src = "fn f(){put(Point{x:1,y:2,z:3})}"
         std.sys.write_text(path, src)?
@@ -177,11 +205,10 @@ test "fmt named stdin matches generated layouts and accepts their fixed points" 
 }
 
 test "fmt ignores literal ancestor paths for directories, explicit files and unsaved buffers" {
-    provide { std.sys.Host, std.os.Libc } {
-        let tmp = std.r#test.TempDir.with_prefix("blood-fmt-ignore")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
-        std.os.mkdir_all("$root/src/cache")?
+    provide { std.sys.MemFs, std.os.Libc, PosixCheckoutPublish } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all("$root/src/cache")?
         std.sys.write_text("$root/.bloodfmtignore", " # generated\r\nsrc/cache/\r\nsrc/a file.blood\r\n")?
         std.sys.write_text("$root/src/.bloodfmtignore", "b.blood\n")?
         std.sys.write_text("$root/src/cache/.bloodfmtignore", "../invalid")?
@@ -211,10 +238,9 @@ test "fmt ignores literal ancestor paths for directories, explicit files and uns
 }
 
 test "fmt and LSP recheck exclusions for unsaved file overlays only" {
-    provide { std.sys.Host, std.os.Libc } {
-        let tmp = std.r#test.TempDir.with_prefix("blood-fmt-overlay")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
+    provide { std.sys.MemFs, std.os.Libc } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
         let file = "$root/package.blood"
         let src = "Package{name:\"edited\"}"
         let want = "Package { name: \"edited\" }\n"
@@ -243,10 +269,9 @@ test "fmt and LSP recheck exclusions for unsaved file overlays only" {
 }
 
 test "fmt rejects question marks even in unrelated ignore entries" {
-    provide { std.sys.Host, std.os.Libc } {
-        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
+    provide { std.sys.MemFs, std.os.Libc, PosixCheckoutPublish } {
+        let root = "/fmt"
+        std.sys.Fs.make_dir_all(root)?
         std.sys.write_text("$root/.bloodfmtignore", "a?.blood\n")?
         let file = "$root/ok.blood"
         std.sys.write_text(file, "fn f(){1}")?
@@ -256,13 +281,13 @@ test "fmt rejects question marks even in unrelated ignore entries" {
 }
 
 test "fmt diff reports only the parse error in either batch order" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.MemFs, std.os.Libc, PosixCheckoutPublish } {
         // Patch paths must be under cwd. Give each run a private directory there.
         let cwd = provide { std.sys.FsSys } { std.sys.cwd()? }
-        let tmp = std.r#test.TempDir.new_in(cwd, "blood-fmt")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let file = tmp.join("a.blood")?
-        let bad = tmp.join("bad.blood")?
+        let root = std.path.join(cwd, "fmt")
+        std.sys.Fs.make_dir_all(root)?
+        let file = std.path.join(root, "a.blood")
+        let bad = std.path.join(root, "bad.blood")
         std.sys.write_text(file, "fn a(){1}")?
         std.sys.write_text(bad, "fn bad(")?
         let (patch, status) = fmt_paths([file.clone()], .Diff)
@@ -271,5 +296,140 @@ test "fmt diff reports only the parse error in either batch order" {
         assert error.1 == 2 && error.0.contains("bad.blood at byte")
         assert fmt_paths([file.clone(), bad.clone()], .Diff) == error
         assert fmt_paths([bad, file], .Diff) == error
+    }
+}
+
+@derive(Copy)
+priv enum FmtFault { Denied, Full, RenameFull, Changed, Removed }
+
+/// Intervene after the writer opened its exclusive sibling, before its
+/// final metadata check. No timing assumptions or privilege changes.
+priv layer FmtFaultPublish(path: str, fault: FmtFault): CheckoutPublish needs { CheckoutPublish, std.sys.Fs } {
+    fn write(fd: std.os.Fd, bytes: [u8]) fails { std.os.Errno } {
+        if fault is .Denied { fail std.os.Errno { code: std.os.EACCES } }
+        if fault is .Full {
+            CheckoutPublish.write(fd, bytes[0..1])?
+            fail std.os.Errno { code: std.os.ENOSPC }
+        }
+        CheckoutPublish.write(fd, bytes)?
+        if fault is .Changed {
+            std.sys.write_text(path, "someone else's longer edit") ?? fail std.os.Errno { code: std.os.EIO }
+        }
+        if fault is .Removed {
+            std.sys.Fs.remove(path) ?? fail std.os.Errno { code: std.os.EIO }
+        }
+    }
+    fn rename(_parent: std.os.DirFd, _temp: [u8], _base: [u8]) fails { std.os.Errno } {
+        assert fault is .RenameFull
+        fail std.os.Errno { code: std.os.ENOSPC }
+    }
+}
+
+test "fmt refuses failed writes and stale targets without leaking a temporary file" {
+    if std.os.target() is .Windows | .Wasm { return }
+    provide { std.sys.Host, std.os.Libc, PosixCheckoutPublish } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("a.blood")?
+        let src = "fn f(){1}"
+        for fault in [FmtFault.Denied, .Full, .RenameFull, .Changed, .Removed] {
+            std.sys.write_text(path, src)?
+            let (msg, code) = provide { FmtFaultPublish(path.clone(), fault) } {
+                fmt_paths([path.clone()], .Write)
+            }
+            let why = match fault {
+                .Denied => "write/fsync failed (errno ${std.os.EACCES})"
+                .Full => "write/fsync failed (errno ${std.os.ENOSPC})"
+                .RenameFull => "could not replace file (errno ${std.os.ENOSPC})"
+                .Changed => "changed while formatting"
+                .Removed => "could not re-verify target before replace (errno ${std.os.ENOENT})"
+            }
+            assert code == 2 && msg.contains("a.blood") && msg.contains(why)
+            let entries = std.sys.Fs.list(tmp.path())?
+            if fault is .Removed {
+                assert entries.is_empty()
+            } else {
+                assert entries.len() == 1 && entries[0].name == "a.blood"
+                let expected = if fault is .Changed { "someone else's longer edit" } else { src.clone() }
+                assert std.sys.Fs.read_text(path)? == expected
+            }
+        }
+    }
+}
+
+priv layer FmtDeniedRead: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(_fd: std.os.Fd, _at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "")
+    }
+    ..
+}
+
+priv layer FmtDeniedList: std.sys.Fs needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, dir)
+    }
+    ..
+}
+
+priv fn fmt_attempt(calls: std.sync.Shared<std.sync.Mutex<u64>>) -> std.sys.IoError {
+    std.sync.Shared.with_mutex<u64, ()>(calls, |mut n: u64| { n += 1 })
+    std.sys.io(.Denied, "")
+}
+
+/// Count attempts, including failed opens and the seed requested before
+/// a POSIX temporary file is created. Checking final contents misses both.
+priv layer FmtReadOnly(move calls: std.sync.Shared<std.sync.Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) { fail fmt_attempt(calls) }
+        std.sys.Fs.open(path, how)?
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        if !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) { fail fmt_attempt(calls) }
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    fn temp_seed(_leaf: str) -> (i32, u64) { let _ = fmt_attempt(calls); (0, 0) }
+    fn allow_native_child_mutations(_dir: std.os.Fd) -> bool { let _ = fmt_attempt(calls); false }
+    fn write(_path: str, _bytes: Vec<u8>) fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    fn write_os(_path: std.path.OsPath, _bytes: Vec<u8>) fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    fn write_at(_fd: std.os.Fd, _at: u64, _bytes: [u8]) -> u64 fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    fn truncate(_fd: std.os.Fd, _len: u64) fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    fn remove(_path: str) fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    fn rename(_from: str, _to: str) fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    fn remove_os(_path: std.path.OsPath) fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } { fail fmt_attempt(calls) }
+    ..
+}
+
+test "fmt check and diff attempt no writes on success, pending edits or errors" {
+    provide { std.sys.MemFs, std.os.Libc, PosixCheckoutPublish } {
+        let cwd = provide { std.sys.FsSys } { std.sys.cwd()? }
+        let dir = std.path.join(cwd, "sample")
+        std.sys.Fs.make_dir_all(dir)?
+        let file = std.path.join(dir, "a.blood")
+        let clean = std.path.join(dir, "clean.blood")
+        let bad = std.path.join(dir, "bad.blood")
+        std.sys.write_text(file, "fn f(){1}")?
+        std.sys.write_text(clean, "fn f() {\n    1\n}\n")?
+        std.sys.write_text(bad, "fn bad(")?
+        let calls = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex<u64>(move calls)
+        let observed = calls.share()
+        provide { FmtReadOnly(move observed) } {
+            for mode in [FmtMode.Check, .Diff, .Write] {
+                if !(mode is .Write) {
+                    assert fmt_paths([clean.clone()], mode) == ("", 0u8)
+                    assert fmt_paths([file.clone()], mode).1 == 1
+                    assert fmt_paths([bad.clone()], mode).1 == 2
+                }
+                let (why, status) = provide { FmtDeniedRead } { fmt_paths([file.clone()], mode) }
+                assert status == 2 && why.contains("cannot read regular file") && why.contains("a.blood")
+                let (msg, code) = provide { FmtDeniedList } { fmt_paths([dir.clone()], mode) }
+                assert code == 2 && msg.contains("cannot list") && msg.contains("sample")
+            }
+        }
+        assert std.sync.Shared.with_mutex<u64, u64>(calls, |mut n: u64| -> u64 { n }) == 0
+        assert std.sys.Fs.read_text(file)? == "fn f(){1}"
+        assert std.sys.Fs.list(dir)?.len() == 3
     }
 }

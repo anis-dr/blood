@@ -592,6 +592,15 @@ priv fn lex_one_special(src: str, bytes: [u8], lo: u64, b: u8, sign: SignContext
     }
 }
 
+/// Can removing the gap between two punctuation bytes change tokenization?
+pub fn lex_marks_join(a: u8, b: u8) -> bool {
+    let pair: [u8; 2] = [a, b]
+    if lex_line_comment_at(pair, 0, 2) { return true }
+    let src = std.text.from_utf8_slice(pair) ?? return true
+    let (_, hi) = lex_one(src, pair, 0, .Unsigned) ?? return true
+    hi > 1
+}
+
 @inline @overflow(wrap)
 priv fn lex_one(src: str, bytes: [u8], lo: u64, sign: SignContext) -> (Tok, u64) fails { Rejected } {
     let n = bytes.len

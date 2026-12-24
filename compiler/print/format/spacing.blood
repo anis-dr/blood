@@ -1,13 +1,10 @@
 namespace blood.print
 
-/// Look up the boundary in the lexer's longest-match table before
-/// deleting a gap. Adjacent tokens in the input already passed the lexer.
+/// Adjacent tokens in the input already passed the lexer.
 priv fn punctuation_needs_gap(src: str, left: blood.SourceToken, right: blood.SourceToken) -> bool {
     if left.span.hi == right.span.lo || !(left.kind is .Punct && right.kind is .Punct) { return false }
     if left.span.hi - left.span.lo > 1 && !(left.kind is blood.Tok.Punct { p: .Range }) { return false }
-    let pair: [u8; 2] = [src.byte(left.span.hi.to_u64() - 1), src.byte(right.span.lo.to_u64())]
-    if pair[0] == '/' && (pair[1] == '/' || pair[1] == '*') { return true }
-    blood.token_fixed(pair, 0, 2) is .Some(token) && token.width > 1
+    blood.lex_marks_join(src.byte(left.span.hi.to_u64() - 1), src.byte(right.span.lo.to_u64()))
 }
 
 priv fn layout_space(ts: [blood.SourceToken], nodes: [DocToken], i: u64) -> bool {
