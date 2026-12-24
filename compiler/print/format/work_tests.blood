@@ -40,11 +40,48 @@ test "format work counts" {
 /// Adding a short call contributes six tokens and one group. Each pass
 /// also visits the seven tokens of the enclosing function, including EOF.
 test "format visits each token once per pass as the number of sibling calls grows" {
-    for count in [1u64, 8u64, 64u64] {
+    for count in [1u64, 8u64, 64u64, 1_000u64] {
         let calls = std.text.repeat("g(1,2)\n", count)
         let result = format_bounded("fn f(){$calls}", FORMAT_MAX_BYTES, .File)?
         assert result.work.passes == 2
         assert result.work.visits == 2 * (7 + 6 * count)
         assert result.work.evaluations == 2 * (3 + count)
+    }
+}
+
+test "format visits nested types and method chains in two passes" {
+    for depth in [16u64, 32u64, 64u64] {
+        let opens = std.text.repeat("Box<", depth)
+        let closes = std.text.repeat(">", depth)
+        let nested = format_bounded("fn f(x:${opens}u8$closes){}", FORMAT_MAX_BYTES, .File)?
+        // Each level adds Box, < and >, plus at most one comma on the second pass.
+        assert nested.work.passes == 2
+        assert nested.work.visits >= 6 * depth && nested.work.visits <= 7 * depth + 21
+        assert nested.work.evaluations == 2 * (depth + 3)
+
+        let count = 4 * depth
+        let chain = std.text.repeat(".foo()", count)
+        let calls = format_bounded("fn f(){x$chain}", FORMAT_MAX_BYTES, .File)?
+        assert calls.work.passes == 2
+        assert calls.work.visits == 2 * (8 + 4 * count)
+        assert calls.work.evaluations == 2 * (4 + count)
+    }
+}
+
+/// Ordinary comments occupy lexer gaps. Token visits alone cannot detect
+/// repeated copying, so bound allocated bytes when the block doubles.
+test "format comment blocks grow below quadratic allocation" {
+    let previous = 0u64
+    for count in [1_024u64, 2_048u64, 4_096u64] {
+        let comments = std.text.repeat("// keep\n", count)
+        let src = "fn f(){\n${comments}g()}"
+        let before = std.perf.heap_bytes()
+        let out = format_bounded(src, FORMAT_MAX_BYTES, .File)?
+        let allocated = std.perf.heap_bytes() - before
+        assert allocated > 0 && (previous == 0 || allocated < 3 * previous)
+        previous = allocated
+        let expected = std.text.repeat("    // keep\n", count)
+        assert out.text == "fn f() {\n${expected}    g()\n}\n"
+        assert out.work.passes == 2 && out.work.visits == 20 && out.work.evaluations == 8
     }
 }

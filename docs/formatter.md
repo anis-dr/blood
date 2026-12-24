@@ -46,24 +46,30 @@ For example, this assignment needs only one break.
 
 ## Checking the source formatter
 
-Run the CI selection first. For a larger campaign, sweep native parser seeds and fuzz the pure
-layout transitions in the VM.
+Run the CI selection, then sweep native seeds and fuzz the layout stack in the VM.
 
 ```sh
 blood test compiler/{drive,lsp,print}/format_tests.blood compiler/print/format/*_tests.blood
-blood test --seeds 8:128 -k 'format grammar differential' compiler/print/format/property_tests.blood
+blood test --seeds 8:128 -k 'differential' compiler/print/format/property_tests.blood
 blood test --fuzz 256 -k 'format stack fuzz' compiler/print/format/model_tests.blood
 ```
 
-The grammar generates source and expected text together. Each native seed runs 32 fresh
-`verify.check` trials plus pinned regressions. A refusal fails the trial. Rerun a seed with
-`--seed N`. To keep a minimized failure, add the inner `bt1_` token to `pinned` and update
-the expected accepted count. The VM test takes its tape directly, so its token goes to
-`blood test --replay TOKEN`.
+Each native seed runs 32 trials per property. The grammar checks exact output plus four
+pinned regressions. The source test mixes arbitrary UTF-8, truncated files, broken tokens
+and nested expressions. It checks diagnostics on refusal and stable output with the same
+comments on success. Rerun with `--seed N`. Add minimized `bt1_` cases to `pinned` and adjust
+the count. The VM test takes `--replay TOKEN` directly.
+The finite model exhausts the stack and gap decisions for up to three frames and three
+endpoints. The seeded tests sample larger inputs.
 
-The finite model checks the real push, pop and gap decisions against a sequence of at most three
-frames with three possible endpoints. Only an exhausted graph counts as proved. The seeded tests
-sample other depths, source forms and widths. Neither result proves the entire formatter correct.
+To compare example behavior, make two fresh snapshots as in
+[`check-examples`](../skills/blood/check-examples), each with its own empty store.
+In one snapshot run `blood fmt examples/src && blood fmt --check examples/src`.
+In both, run `blood check examples/src` and
+`BLOOD_NO_VERDICT_CACHE=1 blood --json test examples/src` with the same release compiler.
+Require all tests to pass with no cache hits, skips or refusals. Compare names, case
+counts and observations under `choices`, including stdout and stderr. Let Blood choose
+the engine so the fiber tests run in the VM.
 
 ## Layout work
 

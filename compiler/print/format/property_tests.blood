@@ -160,32 +160,75 @@ pub fn format_example(mut t: std.Tape, family: u64, eol: str) -> FormatExample {
     FormatExample { path, input: input.replace("\n", eol), expected: expected.replace("\n", eol) }
 }
 
-/// These productions never put // inside a literal. Use physical lines and
-/// neighboring source characters, independently of the document and lexer.
-priv fn attachment_signature(src: str) -> Vec<(str, str)> {
-    let rows = src.lines()
-    let notes: Vec<(str, str)> = []
-    for i in 0..rows.len() {
-        let row = rows[i]
-        let at = row.find("//") ?? continue
-        let note = row[at..row.len()].trim()
-        if note.starts_with("///") { continue }
-        let left = row[0..at].trim_view()
-        if !left.is_empty() {
-            notes.push(("trailing ${left.byte(left.len() - 1)}", note))
-            continue
+/// Use lexer gaps, independent of the printer's comment ownership and
+/// layout. Count token occurrences so two identical calls are distinct.
+/// Commas can appear or disappear when a list wraps.
+priv fn attachment_signature(src: str, kind: SourceKind) -> Vec<(u64, str, str)> fails { blood.Rejected } {
+    let (tree, ts) = parse_source(src, kind)?
+    let notes: Vec<(u64, str, str)> = []
+    let start = blood.lex_script_start(src)
+    let position = 0u64
+    for i in 0..ts.len() {
+        let token = ts[i]
+        let end = token.span.lo.to_u64()
+        if start < end {
+            let gap = src[start..end].clone().replace("\r\n", "\n").replace("\r", "\n")
+            let rows = gap.split("\n")
+            for j in 0..rows.len() {
+                let note = rows[j].trim()
+                if !note.starts_with("//") { continue }
+                let trailing = j == 0 && i > 0
+                let place = if trailing { "trailing" }
+                    else if token.kind is blood.Tok.Punct { p: .RBrace | .RParen | .RBracket } { "dangling" }
+                    else { "leading" }
+                // Exactly one newline to the declaration (or its first doc).
+                if note == "// fmt: skip" && !trailing && j + 2 == rows.len() && (i == 0 || !(ts[i - 1].kind is .Doc)) {
+                    let next = i
+                    while next < ts.len() && ts[next].kind is .Doc { next += 1 }
+                    for k in 0..tree.items.len() {
+                        if next < ts.len() && tree.items[k].span.lo == ts[next].span.lo { place = "skip $k" }
+                    }
+                }
+                notes.push((position, place, note))
+            }
         }
-        let j = i + 1
-        while j < rows.len() && (rows[j].trim_view().is_empty() || rows[j].trim_view().starts_with("//")) { j += 1 }
-        let next = if j < rows.len() { rows[j].trim_view().byte(0) } else { 0u8 }
-        let kind = if next == ')' || next == ']' || next == '}' { "dangling" } else { "leading" }
-        notes.push(("$kind $next", note))
+        start = token.span.hi.to_u64()
+        if !(token.kind is blood.Tok.Punct { p: .Comma }) { position += 1 }
     }
     notes
 }
 
+priv fn same_comments(src: str, out: str, kind: SourceKind) -> bool {
+    let before = attachment_signature(src, kind) ?? return false
+    let after = attachment_signature(out, kind) ?? return false
+    before == after
+}
+
+test "format comment oracle tracks occurrence, attachment and skip targets" {
+    let src = "fn f(){g(1) // keep\ng(1)\n}"
+    for changed in [
+        "fn f(){g(1)\ng(1)\n}",
+        "fn f(){g(1) // keep\n// keep\ng(1)\n}",
+        "fn f(){g(1)\ng(1) // keep\n}",
+        "fn f(){g(1)\n// keep\ng(1)\n}",
+    ] {
+        assert (try blood.parse(changed)).is_ok()
+        assert !same_comments(src, changed, .File)
+    }
+    let skip = "// fmt: skip\n/// doc\nfn a(){}\nfn b(){}"
+    assert attachment_signature(skip, .File)?[0].1 == "skip 0"
+    assert !same_comments(skip, "/// doc\nfn a(){}\n// fmt: skip\nfn b(){}", .File)
+    assert !same_comments(skip, "// fmt: skip\n\n/// doc\nfn a(){}\nfn b(){}", .File)
+    assert same_comments(skip, format_document(skip, .File)?, .File)
+    let literals = "fn f(){g(\"// fake\",r#\"// fmt: skip\"#, // keep\n)}"
+    let flat = "fn f(){g(\"// fake\",r#\"// fmt: skip\"# // keep\r\n)}"
+    assert attachment_signature(literals, .File)?.len() == 1
+    assert same_comments(literals, flat, .File) && same_comments(flat, literals, .File)
+}
+
 priv fn expected_layout(example: FormatExample, actual: str) -> bool {
-    if attachment_signature(example.input) != attachment_signature(actual) { return false }
+    let kind = if example.path == "a.blood" { SourceKind.File } else { SourceKind.Manifest }
+    if !same_comments(example.input, actual, kind) { return false }
     if actual != example.expected { return false }
     for line in actual.lines() {
         if std.text.str_width(line.trim_view()) + line.len() - line.trim_start_view().len() > 80 { return false }
@@ -257,7 +300,7 @@ test "format oracle catches a lost comment and an unmeasured line suffix" {
         else { doc.sizes[owner].flat -= note.len() + 1 }
         let layout = resolve_layout(src, ts, doc)?
         let out = emit_layout(src, move layout, FORMAT_MAX_BYTES, "\n")?
-        if drop { assert attachment_signature(src) != attachment_signature(out.text) } else { assert out.text.contains("foo(a, b) $note") }
+        if drop { assert !same_comments(src, out.text, .File) } else { assert out.text.contains("foo(a, b) $note") }
         assert !expected_layout(sample, out.text)
     }
 }
@@ -287,7 +330,7 @@ priv fn comment_trial(mut t: std.Tape, drop: bool) -> bool {
     if drop { doc.comments.truncate(doc.comments.len() - 1) }
     let layout = resolve_layout(src, ts, doc) ?? return false
     let out = emit_layout(src, move layout, FORMAT_MAX_BYTES, "\n") ?? return false
-    attachment_signature(src) == attachment_signature(out.text)
+    same_comments(src, out.text, .File)
 }
 
 test "format comment loss shrinks and replays on the same input" {
@@ -302,4 +345,57 @@ test "format comment loss shrinks and replays on the same input" {
     replay.assert_violated()
     let control = verify.check(name: "attachment", replay: token.clone()) { mut t => comment_trial(mut t, false) }
     assert control is .Sampled { accepted: 1, rejected: 0, masked: 0 }
+}
+
+pub const FORMAT_FUZZ_FAMILIES: u64 = 7
+
+/// Share the same source generator with the CLI and live-buffer refusal tests.
+/// The second result specifies whether the source must format successfully.
+/// Arbitrary text and truncated files can fall on either side of the grammar.
+pub fn format_fuzz_input(mut t: std.Tape, family: u64) -> (str, Option<bool>) {
+    if family == 0 {
+        let text = ""
+        for _ in 0..t.pick(65) {
+            // Draw from all scalar values, excluding the surrogate range.
+            let code = t.pick(0x110000 - 0x800)
+            if code >= 0xd800 { code += 0x800 }
+            text.push(std.text.from_scalar(code.to_u32()))
+        }
+        return (text, .None)
+    }
+    let expr = "x"
+    for i in 0..(1 + t.pick(12)) {
+        expr = match t.pick(3) {
+            0 => "id<T>($expr,)"
+            1 => "[$expr,$i][0]"
+            _ => "($expr+$i)"
+        }
+    }
+    let src = "fn f(){\r\n// 界🩸\nlet s=\"é\"\r\n$expr\n}"
+    match family {
+        1 => (src[0..src.floor_char_boundary(t.pick(src.len()))].clone(), .None)
+        2 => ("fn f(){$expr}", .Some(true))
+        3 => ("fn f(){\"$expr", .Some(false))
+        4 => ("fn f(){$expr // }", .Some(false))
+        5 => ("fn f(){\"$${$expr", .Some(false))
+        _ => (src, .Some(true))
+    }
+}
+
+test "format source differential" (seed: u64) {
+    let proof = verify.check(name: "source", seed: seed, trials: 32) { mut t =>
+        let family = t.pick(FORMAT_FUZZ_FAMILIES)
+        let (src, expected) = format_fuzz_input(mut t, family)
+        t.show("source", src)
+        match try format_document(src, .File) {
+            .Err(blood.Rejected { diags }) => !diags.is_empty() && !(expected is .Some(true))
+            .Ok(out) => {
+                if expected is .Some(false) { return false }
+                let again = format_document(out, .File) ?? return false
+                out == again && same_comments(src, out, .File)
+            }
+        }
+    }
+    proof.assert_ok()
+    assert proof is .Sampled { accepted: 32, rejected: 0, masked: 0 }
 }
