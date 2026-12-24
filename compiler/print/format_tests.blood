@@ -915,3 +915,57 @@ test "format sole arguments with shared openers and closers" {
         assert format_source(out)? == out
     }
 }
+
+test "format puts the brace below a control header split by a raw string" {
+    assert_format("fn f(){if r#\"a\nb\"# == x {go()}}",
+        "fn f() {\n    if r#\"a\nb\"# == x\n    {\n        go()\n    }\n}")?
+}
+
+test "format measures the last line of a raw string in display cells" {
+    let wide = std.text.repeat("界", 10)
+    let arg = std.text.repeat("x", 51)
+    let expr = "r#\"a\n$wide\"# + g($arg)"
+    assert_format("fn f(){$expr}", "fn f() {\n    $expr\n}")?
+}
+
+test "format indents trait method docs with the method" {
+    assert_format("trait T {\n///Doc\nfn f()\n}", "trait T {\n    /// Doc\n    fn f()\n}")?
+}
+
+test "format accepts spaces around a standalone skip directive" {
+    assert_format("  // fmt: skip  \n fn f( ){1}", "// fmt: skip\n fn f( ){1}")?
+}
+
+test "format excludes a declaration starting exactly at the range end" {
+    let first = "fn a(){1}"
+    let src = "$first\nfn b(){2}"
+    let (span, body) = format_items(src, 0, first.len() + 1)? ?? fail blood.parse_gap(0, "expected an edit for the first declaration")
+    assert span.lo == 0 && span.hi.to_u64() == first.len()
+    assert body == "fn a() {\n    1\n}\n"
+}
+
+test "format accepts a fixed point exactly at the input byte limit" {
+    let src = "fn f() {}\n"
+    assert format_bounded(src, src.len(), .File)?.text == src
+}
+
+test "format verification rejects a change in a type angle role" {
+    let src = "fn f(){let x: Vec<u8> = a}"
+    let (a, ts) = parse_source(src, .File)?
+    let (b, next) = parse_source(src, .File)?
+    let index = token_index(ts)
+    assert same_syntax(src, ts, index, a, src, next, [], b)
+    let angle = for i in 0..next.len() {
+        if next[i].angles > 0 { break i }
+    } else { fail blood.parse_gap(0, "expected a closing type angle") }
+    next[angle].angles = 0
+    assert !same_syntax(src, ts, index, a, src, next, [], b)
+}
+
+test "format verification rejects a renamed argument with identical spans" {
+    let src = "fn f(){go(a)}"
+    let out = "fn f(){go(b)}"
+    let (a, ts) = parse_source(src, .File)?
+    let (b, next) = parse_source(out, .File)?
+    assert !same_syntax(src, ts, token_index(ts), a, out, next, [], b)
+}

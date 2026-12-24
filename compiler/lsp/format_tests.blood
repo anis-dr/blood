@@ -241,3 +241,14 @@ test "format generated unsaved buffers agree with the CLI and complete item rang
         }
     }
 }
+
+test "a full range formats a comment-only buffer just like a whole document" {
+    let src = "// hi"
+    let doc = OpenDoc { uri: "file:///w/a.blood", language_id: "blood", version: 1, text: src.clone(), index: LineIndex.build(src) }
+    let range = Range { start: Position { line: 0, character: 0 }, end: Position { line: 0, character: 5 } }
+    for selection in [Option<Range>.None, .Some(range)] {
+        let edits = formatting_edits(doc, .Utf16, selection)
+        assert edits.len() == 1
+        assert edits[0].range == range && edits[0].new_text == "// hi\n"
+    }
+}

@@ -239,3 +239,35 @@ test "fmt and LSP recheck exclusions for unsaved file overlays only" {
         assert std.sys.Fs.read_text(file)? == "malformed on disk"
     }
 }
+
+test "fmt rejects question marks even in unrelated ignore entries" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.write_text("$root/.bloodfmtignore", "a?.blood\n")?
+        let file = "$root/ok.blood"
+        std.sys.write_text(file, "fn f(){1}")?
+        let (why, status) = fmt_paths([file], .Check)
+        assert status == 2 && why.contains("expected a literal relative path") && why.contains(".bloodfmtignore")
+    }
+}
+
+test "fmt diff reports only the parse error in either batch order" {
+    provide { std.sys.Host, std.os.Libc } {
+        // Patch paths must be under cwd. Give each run a private directory there.
+        let cwd = provide { std.sys.FsSys } { std.sys.cwd()? }
+        let tmp = std.r#test.TempDir.new_in(cwd, "blood-fmt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = tmp.join("a.blood")?
+        let bad = tmp.join("bad.blood")?
+        std.sys.write_text(file, "fn a(){1}")?
+        std.sys.write_text(bad, "fn bad(")?
+        let (patch, status) = fmt_paths([file.clone()], .Diff)
+        assert status == 1 && patch.contains("@@")
+        let error = fmt_paths([bad.clone()], .Diff)
+        assert error.1 == 2 && error.0.contains("bad.blood at byte")
+        assert fmt_paths([file.clone(), bad.clone()], .Diff) == error
+        assert fmt_paths([bad, file], .Diff) == error
+    }
+}
