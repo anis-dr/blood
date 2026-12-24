@@ -74,8 +74,10 @@ test "fmt validates raw path components before normalizing in every mode" {
 
 test "fmt emits portable patch labels or refuses ambiguous paths" {
     provide { std.sys.Host, std.os.Libc } {
-        let (text, code) = fmt_text(.Some("a b.blood"), "fn f(){1}", .Diff)
-        assert code == 1 && text.starts_with("--- a/a b.blood\t\n+++ b/a b.blood\t\n")
+        for label in ["a b.blood", "\"λ\".blood", "a \"λ\".blood"] {
+            let (text, code) = fmt_text(.Some(label.clone()), "fn f(){1}", .Diff)
+            assert code == 1 && text.starts_with("--- a/$label\t\n+++ b/$label\t\n")
+        }
         for bad in ["a\tb.blood", "a\n--- a/f", "a\rb.blood", "a\x7fb.blood"] {
             let (message, status) = fmt_paths([bad.clone()], .Diff)
             assert status == 2 && message.contains("control characters") && !message.contains("---")

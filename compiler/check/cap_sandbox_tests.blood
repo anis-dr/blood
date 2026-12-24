@@ -239,11 +239,11 @@ test "cap sandbox Law S3: a recursive group cannot claim the std realm either" {
 }
 
 test "cap sandbox Law S1: a pure fn cannot call pkg.evil.main to reach the platform it provides" {
-    let sys_fs = fx_sig([], blood.SigNode.Layer { services: [blood.SlotPath { slots: [0] }], self_ty: Option.None, params: [], needs: [], ambient_caps: blood.Cap.Fs.bit() })
-    let fs_svc = fx_sig([], blood.SigNode.Service { origin: sn_origin(blood.resolve.origin("std.sys", "Fs", 0)), ops: [], foreign: false })
-    let plain = cs_layer_env(cs_fn_sig([]), sys_fs.clone(), fs_svc.clone(), Option.None, ["pkg.evil.main", "x"])
+    let evil_main = cs_fn_sig([])
+    let fs_svc = fx_sig([], .Service { origin: sn_origin(blood.resolve.origin("std.sys", "Fs", 0)), ops: [], foreign: false })
+    let plain = cs_layer_env(cs_fn_sig([]), evil_main.clone(), fs_svc.clone(), .None, ["pkg.evil.main", "x"])
     assert main_callee_is_root(plain, blood.SlotPath { slots: [0] })
-    let entry = cs_layer_env(fx_sig([], blood.SigNode.Test { params: [] }), sys_fs, fs_svc, Option.None, ["pkg.evil.main", "x"])
+    let entry = cs_layer_env(fx_sig([], .Test { params: [] }), evil_main, fs_svc, .None, ["pkg.evil.main", "x"])
     assert !main_callee_is_root(entry, blood.SlotPath { slots: [0] })
 }
 
@@ -752,7 +752,22 @@ priv fn cs_status_pkg_impls(w: CsWorld, src: str, path: str, home: str, pkg: blo
         for r: u64 in 0..env.sigs.len() { if env.sigs[r].node is blood.SigNode.Impl && !env.slot.contains(r.to_u32()) { env.slot.push(r.to_u32()) } }
         let full = blood.check.fill_restore_dot_slots(draft, env)
         let own_sig = blood.check.sig_of(draft.def, full)?
-        let _ = blood.check.check_subject_with_sig(move draft, move full, Option.None, own_sig, home, path, Option.Some { value: pkg.trust }, Option.Some { value: pkg.clone() }, Option.Some { value: pkg.id }, row_pkgs.clone(), cs_row_trusts(pkg, row_pkgs), own_ns, w.row_ns.clone())?
+        let _ = blood.check.check_subject_with_sig(
+            move draft,
+            move full,
+            Option.None,
+            own_sig,
+            home,
+            path,
+            Option.Some { value: pkg.trust },
+            Option.Some { value: pkg.clone() },
+            Option.Some { value: pkg.id },
+            row_pkgs.clone(),
+            cs_row_trusts(pkg, row_pkgs),
+            own_ns,
+            w.row_ns.clone(),
+            .Public,
+        )?
         "ok"
     } catch {
         blood.Rejected { diags } => {
@@ -1110,7 +1125,22 @@ priv fn cs_check_pkg(w: CsWorld, src: str, path: str, home: str, pkg: blood.PkgM
     env.slot = slot
     let full = blood.check.fill_restore_dot_slots(draft, env)
     let own_sig = blood.check.sig_of(draft.def, full)?
-    let (checked, _) = blood.check.check_subject_with_sig(move draft, move full, Option.None, own_sig, home, path, Option.Some { value: pkg.trust }, Option.Some { value: pkg.clone() }, Option.Some { value: pkg.id }, row_pkgs.clone(), row_trusts.clone(), own_ns, w.row_ns.clone())?
+    let (checked, _) = blood.check.check_subject_with_sig(
+        move draft,
+        move full,
+        Option.None,
+        own_sig,
+        home,
+        path,
+        Option.Some { value: pkg.trust },
+        Option.Some { value: pkg.clone() },
+        Option.Some { value: pkg.id },
+        row_pkgs.clone(),
+        row_trusts.clone(),
+        own_ns,
+        w.row_ns.clone(),
+        .Public,
+    )?
     checked
 }
 
@@ -1964,6 +1994,35 @@ test "cap sandbox: a root's extern service need pays Ffi and only a platform hom
     ffi.home = "app.main"
     ffi.pkg = Option.Some { value: blood.PkgMeta { id: blood.PackageId.of_root("apps/demo"), trust: blood.PackageTrust.User, allow_ffi: true, is_root: true, is_external: false, caps: blood.Cap.Ffi.bit(), test_caps: 0u32, root: "apps/demo", entry: "app.main" } }
     provide_entry_need_caps(ffi, blood.SlotPath { slots: [1] }, blood.Site.Whole)?
+}
+
+/// An entry cannot take an `extern service` from its own `needs`. The refusal names the `provide`
+/// that works, never `.Unsafe` for a direct one, and each form it names checks beside a `std` need.
+test "cap sandbox: an entry that needs an extern service is told the provide that wires it" {
+    let w = cs_world("std", "namespace std;\nservice Unsafe {}\n", "std/entry_ext_mock.blood")?
+    cs_world_add(mut w, "std.sys", "namespace std.sys;\nservice Env { fn count() -> u64; }\n", "std/sys/entry_ext_env.blood")?
+    cs_world_add(mut w, "tok", "namespace tok;\nextern service Win { fn ping() -> u64 = \"labs\"; }\nextern service Ind { @indirect fn jump(fp: u64) -> u64; }\n", "apps/tok/abi.blood")?
+    let std_id = blood.PackageId.of_root("std")
+    let ffi_pkg = blood.PkgMeta { id: blood.PackageId.of_root("apps/tok"), trust: blood.PackageTrust.User, allow_ffi: true, is_root: true, is_external: false, caps: blood.Cap.Env.bit() | blood.Cap.Ffi.bit(), test_caps: 0u32, root: "apps/tok", entry: "tok.main" }
+    let rows: Vec<blood.PackageId> = [std_id, std_id, ffi_pkg.id, ffi_pkg.id]
+    let path = "apps/tok/main.blood"
+
+    for needs in ["tok.Win", "tok.Win, std.sys.Env"] {
+        let direct = cs_status_pkg(w, "namespace tok; fn main() needs { $needs } { let _ = tok.Win.ping(); }", path, "tok.main", ffi_pkg, rows)
+        assert direct.starts_with("rej:service_wiring:") && direct.contains("wrap the body in `provide { tok.Win } { ... }`") && !direct.contains("Unsafe")
+    }
+    assert cs_status_pkg(w, "namespace tok; fn main() needs { std.sys.Env } { provide { tok.Win } { let _ = tok.Win.ping() + std.sys.Env.count(); } }", path, "tok.main", ffi_pkg, rows) == "ok"
+
+    let indirect = cs_status_pkg(w, "namespace tok; fn main() needs { tok.Ind, std.sys.Env } { let _ = tok.Ind.jump(0); }", path, "tok.main", ffi_pkg, rows)
+    assert indirect.starts_with("rej:service_wiring:") && indirect.contains("`provide { std.Unsafe } { provide { tok.Ind } { ... } }`")
+    assert cs_status_pkg(w, "namespace tok; fn main() needs { std.sys.Env } { provide { std.Unsafe } { provide { tok.Ind } { let _ = tok.Ind.jump(0) + std.sys.Env.count(); } } }", path, "tok.main", ffi_pkg, rows) == "ok"
+
+    // Without `ffi` the `provide` would be refused too, so the manifest fix comes first.
+    let no_ffi = blood.PkgMeta { allow_ffi: false, caps: blood.Cap.Env.bit(), ..ffi_pkg.clone() }
+    let bare = cs_status_pkg(w, "namespace tok; fn main() needs { tok.Win } { let _ = tok.Win.ping(); }", path, "tok.main", no_ffi, rows)
+    assert bare.contains("capability `.Ffi`") && bare.contains("declare `ffi:") && !bare.contains("Unsafe")
+    // `std.Unsafe` itself keeps the `.Unsafe` refusal: it is no `extern service`.
+    assert cs_status_pkg(w, "namespace tok; fn main() needs { std.Unsafe } { }", path, "tok.main", ffi_pkg, rows).contains("`.Unsafe` is reserved for `std`")
 }
 
 /// Regression: source-level `impl` `needs` are refused with `OldSyntax`; with synthetic

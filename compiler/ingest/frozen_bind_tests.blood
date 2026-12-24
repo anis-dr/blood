@@ -2053,11 +2053,6 @@ test "frozen_bind: derive-stub faults use the lexical realm despite overlapping 
     assert !std.text.contains(h2, "std.rt.sub.Row")
 }
 
-priv fn fbt_slot_vacant(slots: [u8], slot: u64) -> bool {
-    let at = slot * FROZEN_SLOT_BYTES + 12u64
-    slots[at] == 0u8 && slots[at + 1u64] == 0u8 && slots[at + 2u64] == 0u8 && slots[at + 3u64] == 0u8
-}
-
 priv fn fbt_slot_of_kind(fk: FrozenLookup<BindKey, Lineage>, want_pub: bool) -> Option<u64> {
     let slots = fk.slots.view_of()
     let rows = fk.rows.view_of()
@@ -2078,29 +2073,14 @@ priv fn fbt_slot_of_kind(fk: FrozenLookup<BindKey, Lineage>, want_pub: bool) -> 
 }
 
 priv fn fbt_dup_slot_after(fk: FrozenLookup<BindKey, Lineage>, src: u64) -> Option<FrozenLookup<BindKey, Lineage>> {
-    let slots = fk.slots.clone()
-    let rows = fk.rows.clone()
-    let size = slots.len() / FROZEN_SLOT_BYTES
-    let dst = src
-    for _ in 0u64..size {
-        dst += 1u64
-        if dst == size { dst = 0u64 }
-        if fbt_slot_vacant(slots.view_of(), dst) {
-            let sbase = src * FROZEN_SLOT_BYTES
-            let dbase = dst * FROZEN_SLOT_BYTES
-            for b in 0u64..FROZEN_SLOT_BYTES { slots[dbase + b] = slots[sbase + b] }
-            return Option<FrozenLookup<BindKey, Lineage>>.Some(FrozenLookup { slots, rows })
-        }
+    let Option.Some(slots) = it_slot_duplicate_after(fk.slots, src) else {
+        return Option<FrozenLookup<BindKey, Lineage>>.None
     }
-    Option<FrozenLookup<BindKey, Lineage>>.None
+    Option<FrozenLookup<BindKey, Lineage>>.Some(FrozenLookup { slots, rows: fk.rows.clone() })
 }
 
 priv fn fbt_bad_hash_keys(fk: FrozenLookup<BindKey, Lineage>, slot: u64) -> FrozenLookup<BindKey, Lineage> {
-    let slots = fk.slots.clone()
-    let rows = fk.rows.clone()
-    let at = slot * FROZEN_SLOT_BYTES
-    slots[at] = slots[at] ^ 0xffu8
-    FrozenLookup { slots, rows }
+    FrozenLookup { slots: it_slot_with_bad_hash(fk.slots, slot), rows: fk.rows.clone() }
 }
 
 test "b1952: cold UnboundName hints keep valid frozen public keys across bad priv slabs and drop corrupt key slabs" {
@@ -2214,6 +2194,21 @@ test "frozen_bind: batch dots are built only for large enough batches" {
     assert small.batch_dots.len() == 0u64 && small.batch_dot_special.len() == 0u64
     let full = fb_batch_implicit_names(32u64, ix, tbl, dot_ix)
     assert full.batch_dots.len() > 0u64 && full.batch_dots.contains_str("get")
+
+    // Exercise the `buckets / FB_BATCH_DOTS_BUCKETS_PER_FILE` gate above `FB_BATCH_DOTS_MIN_FILES`.
+    let edge_buckets = FB_BATCH_DOTS_BUCKETS_PER_FILE * (FB_BATCH_DOTS_MIN_FILES + 1u64)
+    let wide_map: Map<str, Vec<str>> = Map.with_capacity<str, Vec<str>>(edge_buckets)
+    for i in 0u64..(edge_buckets - 1u64) {
+        wide_map.insert("m_${i}", [])
+    }
+    let wide_dot = DotIndex { by_member: wide_map }
+    assert wide_dot.by_member.len() == 8447u64
+    assert !fb_should_build_batch_dots(31u64, wide_dot)
+    assert fb_should_build_batch_dots(32u64, wide_dot)
+    wide_dot.by_member.insert("m_edge", [])
+    assert wide_dot.by_member.len() == 8448u64
+    assert !fb_should_build_batch_dots(32u64, wide_dot)
+    assert fb_should_build_batch_dots(33u64, wide_dot)
 }
 
 test "frozen_bind: 6-file batch skipping batch_dots binds identically to 32-file batch with batch_dots" {
@@ -2392,4 +2387,47 @@ test "frozen_bind: qualified priv item in another file reports visibility rule a
     }, CommitRule.WhenClean, 1)?
     assert c_realm.faults.len() == 1 && c_realm.faults[0].diags[0].code is blood.Code.UnboundName
     assert c_realm.faults[0].diags[0].args.len() == 1 && c_realm.faults[0].diags[0].args[0] is blood.DiagArg.Word { text: "blood.sec.secret" }
+}
+
+test "frozen_bind: provide file-private companion skips test lineages and cross-realm owners" {
+    let owner = fb_unit("lib/a.blood", "namespace probe;\npub shareable service Dig { fn dig() -> u64 }\npriv layer Dig.Live: Dig { fn dig() -> u64 { 1 } }\n")
+    let caller = fb_unit("lib/b.blood", "namespace probe;\nfn f() -> u64 { provide { Dig.Live } { Dig.dig() } }\n")
+    let pkgs: Vec<blood.PkgMeta> = [
+        blood.PkgMeta { id: blood.PackageId.of_root("lib"), trust: .User, allow_ffi: false, root: "lib", entry: "" },
+    ]
+    let seed = stage_projected(IngestDelta { pkgs: pkgs.clone(), ops: [.Upsert { unit: owner }] }, .WhenClean, 1)?
+    let base = stage_mounted(IngestDelta { pkgs: pkgs.clone(), ops: [.Upsert { unit: caller.clone() }] }, .WhenClean, 1, seed.index.clone())?
+    assert base.faults.len() == 1 && base.faults[0].diags[0].code is .PrivacyViolation
+
+    let pk = NsShortKey { pkg: pkg_id_of_path(seed.index.pkgs, "lib/a.blood"), ns: "probe.Dig", short: "Live" }
+    let .Some(po) = seed.index.privs.get_view(pk) else { fail NotFound {} }
+    let test_ix = seed.index.clone()
+    let _ = test_ix.test_lineages.insert(po.lineage)
+    let r_test = stage_mounted(IngestDelta { pkgs, ops: [.Upsert { unit: caller }] }, .WhenClean, 1, test_ix)?
+    assert r_test.faults.len() == 1 && r_test.faults[0].diags.len() == 1
+    let d_test = r_test.faults[0].diags[0]
+    assert d_test.code is .UnboundName && d_test.args.len() == 2
+    assert d_test.args[0] is .Word { text: "probe.Dig.Live" }
+    let .Word { text: t_msg } = d_test.args[1] else { fail NotFound {} }
+    assert t_msg == blood.resolve.unknown_layer_message("probe.Dig.Live", "")
+
+    // Same-package cross-realm isolation: both callers share the root package, differing only by realm.
+    let shared_pkg: Vec<blood.PkgMeta> = [
+        blood.PkgMeta { id: blood.PackageId.of_root(""), trust: .Compiler, allow_ffi: false, root: "", entry: "" },
+    ]
+    assert pkg_id_of_path(shared_pkg, "compiler/sec.blood") == pkg_id_of_path(shared_pkg, "src/app.blood")
+    assert !ix_priv_kin("src/app.blood", "compiler/sec.blood", "blood.sec.Gate.Live", .Some(.Compiler), .Some(.Compiler))
+    let comp_owner = fb_unit("compiler/sec.blood", "namespace blood.sec;\npub shareable service Gate { fn ok() -> u64 }\npriv layer Gate.Live: Gate { fn ok() -> u64 { 1 } }\n")
+    let comp_seed = stage_projected(IngestDelta { pkgs: shared_pkg.clone(), ops: [.Upsert { unit: comp_owner }] }, .WhenClean, 1)?
+    let comp_sib = fb_unit("compiler/sec2.blood", "namespace blood.sec;\nfn f() { provide { Gate.Live } { () } }\n")
+    let r_same = stage_mounted(IngestDelta { pkgs: shared_pkg.clone(), ops: [.Upsert { unit: comp_sib }] }, .WhenClean, 1, comp_seed.index.clone())?
+    assert r_same.faults.len() == 1 && r_same.faults[0].diags[0].code is .PrivacyViolation
+    let user_caller = fb_unit("src/app.blood", "namespace blood.sec;\nfn f() { provide { Gate.Live } { () } }\n")
+    let r_realm = stage_mounted(IngestDelta { pkgs: shared_pkg, ops: [.Upsert { unit: user_caller }] }, .WhenClean, 1, comp_seed.index)?
+    assert r_realm.faults.len() == 1 && r_realm.faults[0].diags.len() == 1
+    let d_realm = r_realm.faults[0].diags[0]
+    assert d_realm.code is .UnboundName && d_realm.args.len() == 2
+    assert d_realm.args[0] is .Word { text: "blood.sec.Gate.Live" }
+    let .Word { text: r_msg } = d_realm.args[1] else { fail NotFound {} }
+    assert r_msg == blood.resolve.unknown_layer_message("blood.sec.Gate.Live", "")
 }

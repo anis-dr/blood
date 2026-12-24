@@ -443,12 +443,29 @@ priv fn fb_provider_site(parsed: Option<blood.Surface>, site: blood.Site) -> boo
 
 /// Private companions are absent from another file's projected names. Only
 /// diagnose an exact match in this package and trust realm, never a near hit.
-priv fn fb_file_private_companion(ix: NameIndex, path: str, trust: Option<blood.PackageTrust>, full: str) -> bool {
-    if ix.privs.len() == 0 || !full.contains(".") { return false }
-    let (ns, short) = ing_split_qualified(full)
-    let key = NsShortKey { pkg: pkg_id_of_path(ix.pkgs, path), ns, short }
-    let .Some(owner) = ix.privs.get_view(key) else { return false }
-    owner.file_only && owner.file != path && ix_priv_kin(path, owner.file, full, trust, owner.trust)
+/// Delegates to `ix_lookup_other_priv_owner` (which excludes test lineages,
+/// same-file owners, and owners that fail `ix_priv_kin`). Only live `ix.privs`
+/// yields `file_only: true` because `freeze_names` omits `file_only` rows from
+/// `ix.frozen.privs` (`QueryStd.overlay` discards frozen-index faults and
+/// `QueryStd.mount` rejects same-package checkout files).
+priv fn fb_file_private_companion(
+    ix: NameIndex,
+    path: str,
+    trust: Option<blood.PackageTrust>,
+    own_privs: [str],
+    full: str,
+) -> bool {
+    if ix.privs.len() == 0 { return false }
+    let dot = ing_last_dot(full)
+    if dot == 0 || dot >= full.len() || dot + 1 == full.len()
+        || fb_is_snippet_own_priv(path, own_privs, full)
+    {
+        return false
+    }
+    let ns = full[0..dot]
+    let short = full[dot + 1..full.len()]
+    let pkg = pkg_id_of_path(ix.pkgs, path)
+    ix_lookup_other_priv_owner(ix, path, pkg, ns, short, trust) is .Some(owner) && owner.file_only
 }
 
 priv fn fb_is_public_non_test(ix: NameIndex, pub_by_name: Map<str, Lineage>, name: str) -> bool {
@@ -558,25 +575,27 @@ priv fn fb_enrich_unbound_entries(mut bound: Vec<ParBindOut>, units: UnitList, i
                     blood.DiagArg.Word { text } => text
                     _ => continue
                 }
-                if fb_file_private_companion(ix, path, trust, missed) {
-                    if parsed is .None { parsed = fb_parse_unit_for_realm(units, i, trust, true) }
-                    if fb_provider_site(parsed, bound[i].faults[fi].diags[di].site) {
-                        let text = "`$missed` is a file-private companion: provide it in the file that declares it or mark it `pub`"
-                        bound[i].faults[fi].diags[di].code = blood.Code.PrivacyViolation
-                        bound[i].faults[fi].diags[di].args = [blood.DiagArg.Word { text }]
-                        continue
-                    }
+                if fb_file_private_companion(ix, path, trust, snippet_privs.view_of(), missed)
+                    && fb_provider_site(parsed, bound[i].faults[fi].diags[di].site)
+                {
+                    let text = "`$missed` is a file-private companion: provide it in the file that declares it or mark it `pub`"
+                    bound[i].faults[fi].diags[di].code = .PrivacyViolation
+                    bound[i].faults[fi].diags[di].args = [.Word { text }]
+                    continue
                 }
                 let note = blood.resolve.bare_dollar_note(missed)
                 let note_suffix = "; ${note}"
                 let has_dollar_note = false
+                let missing_layer = false
                 let existing: Vec<str> = []
                 if alen == 2 {
                     let text = match bound[i].faults[fi].diags[di].args[1].clone() {
                         blood.DiagArg.Word { text } => text
                         _ => continue
                     }
-                    if text == note {
+                    if text == blood.resolve.unknown_layer_message(missed, "") {
+                        missing_layer = true
+                    } else if text == note {
                         has_dollar_note = true
                     } else {
                         let hint = if text.ends_with(note_suffix) {
@@ -635,7 +654,7 @@ priv fn fb_enrich_unbound_entries(mut bound: Vec<ParBindOut>, units: UnitList, i
                     }
                     continue
                 }
-                let raw_msg = blood.resolve.near_bound_message(missed, near)
+                let raw_msg = if missing_layer { blood.resolve.unknown_layer_message(missed, near) } else { blood.resolve.near_bound_message(missed, near) }
                 let msg = if has_dollar_note { "${raw_msg}; ${note}" } else { raw_msg }
                 if alen == 1 {
                     bound[i].faults[fi].diags[di].args.push(blood.DiagArg.Word { text: msg })

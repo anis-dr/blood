@@ -58,23 +58,6 @@ priv fn push_quoted_label(mut out: std.bytes.Bytes, label: [u8]) {
     out.push_byte('"')
 }
 
-/// A tab terminates the raw path before the optional timestamp. BSD patch
-/// otherwise stops at the first space and treats C escapes as literal bytes.
-/// Retain C quoting for controls and labels starting with a quote.
-priv fn push_patch_title(mut out: std.bytes.Bytes, prefix: str, label: [u8]) {
-    out.push_str(prefix)
-    let terminate = false
-    let quote = for c in label {
-        if c < ' ' || c == 127 { break true }
-        if c == ' ' || c == '"' || c == '\\' { terminate = true }
-    } else { label.len > 0 && label[0] == '"' }
-    if quote { push_quoted_label(mut out, label) } else {
-        out.push_bytes(label)
-        if terminate { out.push_byte('\t') }
-    }
-    out.push_byte('\n')
-}
-
 /// Append one patch header line (`prefix`, `label`, and `\n`), C-quoting `label` when it contains
 /// `\n` or `\r` so a label cannot inject a second header or hunk line.
 pub fn push_title(mut out: std.bytes.Bytes, prefix: str, label: [u8], color: bool) {
@@ -140,7 +123,7 @@ priv fn expand(mut w: Rows, mut out: std.bytes.Bytes, line: [u8], prefix: str, p
 }
 
 /// Inline copy into a `SpareWriter` that keeps 1..64-byte lines inline via two `<= 32`-byte
-/// `push_bytes` calls instead of hitting the `@cold` `push_bytes_slow` path for 33..64-byte lines.
+/// `push_bytes` calls instead of hitting `@cold` `spare_push_bytes_slow` for 33..=64-byte lines.
 @inline(always)
 @overflow(wrap)
 priv fn spare_push_bytes_fast(mut sw: std.bytes.SpareWriter, src: [u8]) {

@@ -239,8 +239,8 @@ priv fn patch_capacity(c: Comparison, a: [u8], b: [u8], context: u64) -> u64 {
     size
 }
 
-/// Raw file names, including non-UTF-8 bytes. A tab ends labels containing
-/// spaces. Controls and a leading quote require C quoting.
+/// Exact label bytes, including labels not representable as UTF-8. Labels containing `\n` or `\r`
+/// are C-quoted by [[push_title]] so they stay on a single header line.
 pub fn format_unified_raw(a: [u8], b: [u8], label_a: [u8], label_b: [u8], context: u64) -> std.bytes.Bytes {
     let margin = context_gap(context)
     let w = if a.len == b.len {
@@ -256,8 +256,8 @@ pub fn format_unified_raw(a: [u8], b: [u8], label_a: [u8], label_b: [u8], contex
     let base = w.base
     let c = compare_pretrimmed(wa, wb, Options {}, w, context)
     let out = std.bytes.Bytes.with_capacity(label_a.len + label_b.len + patch_capacity(c, wa, wb, context))
-    push_patch_title(mut out, "--- ", label_a)
-    push_patch_title(mut out, "+++ ", label_b)
+    push_title(mut out, "--- ", label_a, false)
+    push_title(mut out, "+++ ", label_b, false)
     let at: u64 = 0
     while c.next(wa, wb, context, mut at) is .Some(h) {
         let w = Unified {}

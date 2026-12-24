@@ -213,6 +213,9 @@ priv fn fmt_named_text(path: str, name: str, src: str, mode: FmtMode, fragment: 
     if src == out { return ("", 0) }
     if mode is .Diff {
         let label = if std.path.host_flavor() is .Windows { path.replace("\\", "/") } else { path.clone() }
+        // BSD patch reads up to the first space unless a tab ends the file name.
+        // Keep literal quotes in the path after the a/ or b/ prefix.
+        if label.contains(" ") || label.contains("\"") { label.push("\t") }
         let bytes = diff.format_unified(src, out, "a/$label", "b/$label", 3)
         let text = bytes_to_utf8(std.bytes.Bytes.into_vec(move bytes)) ?? return ("fmt: cannot render diff for $path\n", 2)
         return (text, 1)
