@@ -98,8 +98,26 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let op = token_at(index, tree.exprs[operand.index()].span.hi)
                 nodes[op].until = end.to_u32()
                 nodes[op].wrap = 12
-                nodes[token_at(index, tree.exprs[fallback.index()].span.lo)].until = end.to_u32()
+                let next = token_at(index, tree.exprs[fallback.index()].span.lo)
+                nodes[next].until = end.to_u32()
+                // The parser folds ?? from the right. Absorb the suffix
+                // group only when it ends here, outside any parentheses.
+                let id = nodes[next].group
+                if id > 0 {
+                    let suffix = groups[id.to_u64() - 1]
+                    if suffix.kind is .Infix { level: 12 } && suffix.end.to_u64() == end {
+                        nodes[next].group = suffix.inner
+                    }
+                }
                 nest_group(mut groups, mut nodes, start, end, .Infix { level: 12 })
+            }
+            .For { pat, ty, body, .. } => {
+                let span = if ty is .Some(id) { tree.types[id.index()].span } else { tree.pats[pat.index()].span }
+                let at = token_at(index, span.hi)
+                if ts[at].kind is blood.Tok.Context { k: .In } {
+                    nodes[at].value = true
+                    nodes[at].until = token_at(index, tree.exprs[body.index()].span.lo).to_u32()
+                }
             }
             .All | .Race => {
                 let open = ending_group(ts, nodes, end, .RBrace)
@@ -187,9 +205,13 @@ priv fn mark_exprs(index: [TokenBlock], ts: [blood.SourceToken], tree: blood.Sur
                 let open = ending_group(ts, nodes, end, .RBracket)
                 nodes[open].kind = .Comprehension
             }
-            .Closure { params, body, .. } => {
+            .Closure { params, ret, body } => {
                 let at = token_at(index, tree.exprs[body.index()].span.lo)
-                if at > start && at < end { nodes[at].until = end.to_u32() }
+                if at > start && at < end {
+                    if ret is .Some && ts[at].kind is blood.Tok.Punct { p: .LBrace } {
+                        nest_group(mut groups, mut nodes, start, at, .Header)
+                    } else { nodes[at].until = end.to_u32() }
+                }
                 let last = if params.is_empty() { 0u32 } else { params[params.len() - 1].span.hi }
                 mark_pipes(index, ts, mut nodes, start, end, last)
             }

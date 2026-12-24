@@ -917,6 +917,19 @@ test "cli_parse: fmt accepts multiple paths or stdin and never opens a store" {
     }
 }
 
+test "cli_parse: fmt check and diff are mutually exclusive for files, stdin and fragments" {
+    let cases: Vec<Vec<str>> = [
+        ["fmt", "--check", "--diff", "a.blood"], ["fmt", "--diff", "--check", "a.blood"],
+        ["fmt", "--check", "--stdin", "--diff"], ["fmt", "--diff", "--stdin", "--check"],
+        ["fmt", "--fragment", "--check", "--diff", "-"], ["fmt", "--fragment", "--diff", "--check", "-"],
+    ]
+    for args in cases {
+        assert try { let _ = pa(args)?; false } catch {
+            e => e is CliError.BadOperand { verb: "fmt", want: "choose either --check or --diff", refusal: true, .. }
+        }
+    }
+}
+
 test "cli_parse: blood lsp is NoStore, rejects positionals and --json" {
     assert pa(["lsp"])?.cmd is Command.Lsp
     assert (try pa(["lsp", "extra"])) is Result.Err { .. }

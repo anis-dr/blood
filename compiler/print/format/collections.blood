@@ -35,8 +35,13 @@ priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCurs
             }
         }
     }
-    if !(doc.nodes[open].kind is .Closure | .Pipes) { cur.plan[open + 1].line = true }
-    if !(doc.nodes[open].kind is .Pipes) { cur.plan[close].line = true }
+    let closure = doc.nodes[open].kind is .Closure
+    let pipes = doc.nodes[open].kind is .Pipes
+    if closure { layout_binders(ts, doc, mut cur, close) }
+    if !pipes && !closure { cur.plan[open + 1].line = true }
+    // Trailing pipes require the first binder on the opening line.
+    // Close a multiline signature at base before its block body.
+    if !pipes || ts[close + 1].kind is blood.Tok.Punct { p: .Arrow | .LBrace } { cur.plan[close].line = true }
     if doc.nodes[open].kind is .Pipes && trailing { cur.plan[close - 1].comma = .Omit }
     let i = open + 1
     let separators = false
@@ -50,7 +55,6 @@ priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCurs
             cur.plan[at + 1].line = true
             if at + 1 < close { separators = true }
         }
-        if doc.nodes[open].kind is .Closure && t.kind is blood.Tok.Punct { p: .FatArrow } { cur.plan[at + 1].line = true }
         if doc.nodes[open].kind is .Block | .Choice | .Closure && t.kind is blood.Tok.Punct { p: .Semi } { cur.plan[at + 1].line = true }
         if doc.nodes[open].kind is .Comprehension && (t.kind is blood.Tok.Keyword { k: .For | .If }) { cur.plan[at].line = true }
         if doc.nodes[open].kind is .Record | .Arms && doc.nodes[at].field_end && !(ts[at + 1].kind is blood.Tok.Punct { p: .Comma }) {
@@ -67,6 +71,31 @@ priv fn layout_group(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCurs
         if want && !(ts[close - 1].kind is blood.Tok.Punct { p: .Comma }) { cur.plan[close - 1].comma = .Append }
     }
     .Expanded
+}
+
+/// A long binder list hangs one step beyond the body. Keep the arrow
+/// with the last binder and end the continuation before the body.
+priv fn layout_binders(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor, close: u64) {
+    let open = cur.at
+    let arrow = open + 1
+    let split = false
+    while arrow < close && !(ts[arrow].kind is blood.Tok.Punct { p: .FatArrow }) {
+        if doc.nodes[arrow].gap is .Hard { split = true }
+        arrow = group_end(doc.nodes, arrow) + 1
+    }
+    if arrow == close { return }
+    cur.plan[arrow + 1].line = true
+    if !split && fits(cur.column, doc.sizes[arrow].flat - cur.prefix) { return }
+    let at = open + 1
+    while at < arrow {
+        let start = at
+        while at < arrow && !(ts[at].kind is blood.Tok.Punct { p: .Comma }) {
+            at = group_end(doc.nodes, at) + 1
+        }
+        cur.plan[start].until = (arrow + 1).to_u32()
+        if start != open + 1 || !fits(cur.column, doc.sizes[at].flat - cur.prefix) { cur.plan[start].line = true }
+        at += 1
+    }
 }
 
 /// A row is a run of complete atoms. Validate the entire list before

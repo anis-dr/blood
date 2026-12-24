@@ -11,15 +11,11 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCur
     let i = start
     let separate = false
     while i < end {
-        if doc.nodes[i].kind is .Signature {
+        if doc.nodes[i].kind is .Signature || doc.nodes[i].kind is .Angles && i > start && ts[i - 1].kind is blood.Tok.Context { k: .Impl } {
             params = i
         }
         if !(cur.plan[i].reason is .Fit) { separate = true }
-        if ts[i].kind is blood.Tok.Keyword { k: .For } && overflow {
-            cur.plan[i].line = true
-            cur.plan[i].until = end.to_u32()
-        }
-        if doc.nodes[i].clause {
+        if doc.nodes[i].clause || ts[i].kind is blood.Tok.Keyword { k: .For } {
             clauses.push(i)
             if doc.nodes[i].comment || ts[i].kind is blood.Tok.Keyword { k: .Requires | .Ensures } || ts[i].kind is blood.Tok.Context { k: .Where } { separate = true }
         }
@@ -39,12 +35,15 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCur
     }
 }
 
-/// The body starts on its own line only once the header has actually wrapped.
-priv fn finish_control_header(kind: GroupKind, t: blood.SourceToken, gap: Gap, mut cur: LayoutCursor) {
-    if kind is .Control { start } && cur.line_start > start.to_u64()
-        && t.kind is blood.Tok.Punct { p: .LBrace } && gap is .Soft {
-        cur.plan[cur.at].line = true
-    }
+/// Decide at the body opener, while the final header continuation
+/// is still live. A closing parenthesis back at base can share the brace.
+priv fn finish_header(kind: GroupKind, ts: [blood.SourceToken], gap: Gap, mut cur: LayoutCursor) {
+    let at = cur.at
+    if !(kind is .Header | .Control) || !(ts[at].kind is blood.Tok.Punct { p: .LBrace }) || !(gap is .Soft) { return }
+    let hanging = !cur.hanging.is_empty() && cur.hanging[cur.hanging.len() - 1].0 == at
+    let wrapped = kind is .Control { start } && cur.line_start > start.to_u64()
+    let closed = cur.line_start + 1 == at && ts[cur.line_start].kind is blood.Tok.Punct { p: .RParen }
+    if hanging || wrapped && !closed { cur.plan[at].line = true }
 }
 
 priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor, end: u64) {
@@ -71,8 +70,17 @@ priv fn layout_value(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCurs
     let node = doc.nodes[i]
     if !(node.gap is .Soft) || cur.plan[i].line { return }
     let end = cur.plan[i].until.to_u64()
-    if node.guard && !line_fits(ts, doc, cur, end) {
-        cur.plan[i].line = true
+    if node.guard {
+        // Prefer moving the guard together with a short arm, but only
+        // when the whole line fits at the new indent.
+        if end + 1 < ts.len && ts[end].kind is blood.Tok.Punct { p: .FatArrow } && doc.nodes[end + 1].value {
+            let after = doc.nodes[end + 1].until.to_u64()
+            if after > end + 1 && flat_value(ts, doc, cur.plan, end + 1, after) {
+                let width = flat_through(ts, doc, cur.plan, after) - doc.sizes[i].flat + doc.sizes[i].width.to_u64()
+                if fits(indent_width(continuation_indent(cur)), width) { end = after }
+            }
+        }
+        cur.plan[i].line = !line_fits(ts, doc, cur, end)
     } else if node.value && end > i && !node.comment && value_needs_line(ts, doc, cur, end) {
         cur.plan[i].line = true
     }

@@ -68,7 +68,7 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layo
         begin_token(mut cur, doc, i)
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
             let done = leave_group(mut active, mut cur.depth, i, false) ?? fail blood.parse_gap(t.span.lo, "overlapping expression groups")
-            finish_control_header(done.kind, t, node.gap, mut cur)
+            finish_header(done.kind, ts, node.gap, mut cur)
         }
         layout_operator(ts, doc, mut cur, mut active)
         end_continuations(mut cur, node.closes)

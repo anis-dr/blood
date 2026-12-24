@@ -49,7 +49,7 @@ pub fn format_config() -> str {
     }
     out.push("width = Unicode display cells\nassignments = break after = if the value fits on the next line\n")
     out.push("conditionals = expand else if ladders\nnested_groups = split calls and records over ${STYLE.nested_columns} columns with multiple nested groups\n")
-    out.push("guards = break before if when the guard overflows\ncontrol_headers = brace on a new line after a wrapped header\n")
+    out.push("guards = break before if when the guard overflows\ncontrol_headers = keep ) { at base indent, move { below a hanging header\n")
     out.push("arrays = pack comma-separated atoms including signed numbers up to ${STYLE.row_item_columns} columns per item\n")
     out.push("declarations = blank line between top-level declarations except consecutive constants or aliases\n")
     out.push("docs = one optional prefix space, preserve content\nexclude = // fmt: skip before one top-level declaration\n")

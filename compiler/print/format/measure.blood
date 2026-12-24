@@ -148,21 +148,10 @@ priv fn flat_through(ts: [blood.SourceToken], doc: Document, plan: [Pending], en
             i += 2
             continue
         }
-        // A guard and its arrow share the line with a short arm value.
-        // Stop at the first place a structured value can break instead.
+        // The arm can break immediately after its arrow. Charging any
+        // part of its value here can split a comparison inside the guard.
         if next is blood.Tok.Punct { p: .FatArrow } && i + 1 < ts.len && doc.nodes[i + 1].value {
-            i += 1
-            let stop = doc.nodes[i].until.to_u64()
-            while i < stop {
-                if doc.nodes[i].gap is .Hard || doc.nodes[i].method || doc.nodes[i].wrap > 0 { break }
-                if doc.nodes[i].mate.to_u64() > i {
-                    let last = first_line(ts, doc, i)
-                    if last != group_end(doc.nodes, i) { return doc.sizes[last].flat }
-                    i = last
-                }
-                i += 1
-            }
-            continue
+            return doc.sizes[i].flat
         }
         if next is blood.Tok.Punct { p: .Question | .FatArrow } || next is blood.Tok.Keyword { k: .Else } || next is blood.Tok.Context { k: .Catch } {
             i += 1
@@ -294,7 +283,8 @@ priv fn value_needs_line(ts: [blood.SourceToken], doc: Document, cur: LayoutCurs
     let width = flat_through(ts, doc, cur.plan, end) - cur.prefix
     if fits(cur.column, width) { return false }
     let rest = width - (if doc.nodes[i].space { 1u64 } else { 0u64 })
-    if ts[i - 1].kind is blood.Tok.Punct { p: .Assign } && fits(indent_width(continuation_indent(cur)), rest)
+    let whole = ts[i - 1].kind is blood.Tok.Punct { p: .Assign | .FatArrow } || ts[i].kind is blood.Tok.Context { k: .In }
+    if whole && fits(indent_width(continuation_indent(cur)), rest)
         && flat_value(ts, doc, cur.plan, i, end) { return true }
     let head = i
     while head < end && doc.nodes[head].mate.to_u64() <= head && doc.nodes[head].wrap == 0 && !doc.nodes[head].method && !doc.sizes[head].multiline { head += 1 }

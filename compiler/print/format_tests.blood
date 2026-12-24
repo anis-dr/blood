@@ -734,7 +734,7 @@ test "format uses parser roles for contextual indexes and packs signed array ato
     }
 }
 
-test "format breaks before a long guard and separates wrapped control headers" {
+test "format breaks before a long guard and joins base-indented control closers" {
     let pattern = "(Option.Some(h0), Option.Some(h1), Option.Some(ll), Option.Some(rl))"
     let cond = "d.path_view_slot[blood.Ordinal.index(h0)] is Option.Some"
     let src = "fn f(){match x{$pattern if $cond => {ok()}}}"
@@ -746,15 +746,15 @@ test "format breaks before a long guard and separates wrapped control headers" {
     for head in ["if", "while", "for item in", "match"] {
         let body = if head == "match" { "_ => 1" } else { "work()" }
         let long = format_source("fn f(){$head call($name,$name){$body}}")?
-        assert long.contains(")\n    {") && format_source(long)? == long
+        assert long.contains(") {") && format_source(long)? == long
         assert format_source("fn f(){$head call(x){$body}}")?.contains("call(x) {")
     }
 }
 
-test "format separates only the wrapped header in nested controls" {
+test "format keeps nested control braces with their base-indented closers" {
     let src = "fn run(){if ready{while check_value(first_argument_value,second_argument_value,third_argument_value,fourth_value){if ok{go()}}}}"
     let args = "            first_argument_value,\n            second_argument_value,\n            third_argument_value,\n            fourth_value,"
-    assert_format(src, "fn run() {\n    if ready {\n        while check_value(\n$args\n        )\n        {\n            if ok {\n                go()\n            }\n        }\n    }\n}")?
+    assert_format(src, "fn run() {\n    if ready {\n        while check_value(\n$args\n        ) {\n            if ok {\n                go()\n            }\n        }\n    }\n}")?
 }
 
 test "format ends a control header at its own brace before conditional suffixes" {
@@ -774,7 +774,7 @@ test "format ends a control header at its own brace before conditional suffixes"
     }
     let name = std.text.repeat("s", 39)
     let long = format_source("fn f(){if call($name,$name){x}else{y}}")?
-    assert long.contains(")\n    {\n        x\n    } else {")
+    assert long.contains(") {\n        x\n    } else {")
 
     assert_format("fn f(){if call(x){x}else{y}}", "fn f() {\n    if call(x) { x } else { y }\n}")?
 }
@@ -1006,4 +1006,68 @@ test "format counts combining marks and wide characters on both sides of a call"
 test "format moves a multiline argument without changing its contents or neighboring comment" {
     assert_format("fn f(){send(key,// label\n\"\"\"\n  界  \n  // text, not trivia\n  \"\"\")}",
         "fn f() {\n    send(\n        key, // label\n        \"\"\"\n  界  \n  // text, not trivia\n  \"\"\",\n    )\n}")?
+}
+
+test "format separates hanging results and impl targets from body indentation" {
+    let name = "very_long_function_name_that_fills_nearly_seventy_columns_alone"
+    assert_format("fn $name()->VeryLongReturnTypeNameHere{1}",
+        "fn $name() ->\n    VeryLongReturnTypeNameHere\n{\n    1\n}")?
+    let src = "impl<AlphaParam: FirstTrait + SecondTrait, BetaParam: ThirdTrait> VeryLongTraitName<AlphaParam, BetaParam> for VeryLongTargetType<AlphaParam, BetaParam>{fn method(t:Self)->u64{1}}"
+    let out = format_source(src)?
+    assert out.contains("\n    for VeryLongTargetType<AlphaParam, BetaParam>\n{\n    fn method")
+    for line in out.lines() { assert line.len() <= 80 }
+    assert format_source(out)? == out
+    assert_format("impl A for B{fn f(){1}}", "impl A for B {\n    fn f() {\n        1\n    }\n}")?
+}
+
+test "format guards keep comparisons intact and arm values move as a unit" {
+    let x = "some_very_long_pattern_binding"
+    for value in ["$x + 1", x.clone(), "long_function_name($x)", "Record { field: $x }"] {
+        let src = "fn f(){match x{$x if $x>100&&$x<200=>$value,_=>0}}"
+        let out = format_source(src)?
+        assert out.contains("if $x > 100\n            && $x < 200 =>\n            $value,")
+        assert format_source(out)? == out
+    }
+    let pattern = "SomeVeryLongVariantNameWithLongBindings { alpha, beta }"
+    assert_format("fn f(){match x{$pattern=>alpha+beta+100,_=>0}}",
+        "fn f() {\n    match x {\n        $pattern =>\n            alpha + beta + 100,\n        _ => 0,\n    }\n}")?
+}
+
+test "format coalescing uses one decision per unparenthesized chain" {
+    let a = "first_very_long_opt_expr"
+    let b = "second_very_long_opt_expr"
+    let c = "third_very_long_opt_expr"
+    let d = "fourth_very_long_opt_expr"
+    assert_format("fn f(){$a??$b??$c??$d??0}",
+        "fn f() {\n    $a\n        ?? $b\n        ?? $c\n        ?? $d\n        ?? 0\n}")?
+    assert_format("fn f(){$a??$b??($c??0)}",
+        "fn f() {\n    $a\n        ?? $b\n        ?? ($c ?? 0)\n}")?
+    assert_format("fn f(){a??b // why\n??c??d}", "fn f() {\n    a ?? b // why\n        ?? c ?? d\n}")?
+    assert_format("fn f(){a??b??0}", "fn f() {\n    a ?? b ?? 0\n}")?
+}
+
+test "format wraps destructuring loops before the iterable" {
+    let pair = "(first_very_long_name, second_very_long_name)"
+    let items = "very_long_pairs_collection.iter()"
+    assert_format("fn f(){for $pair in $items{continue}}",
+        "fn f() {\n    for $pair\n        in $items\n    {\n        continue\n    }\n}")?
+    assert_format("fn f(){for (a,b) in xs{continue}}",
+        "fn f() {\n    for (a, b) in xs {\n        continue\n    }\n}")?
+}
+
+test "format wraps closure binders separately from their bodies" {
+    let a = "first_long_parameter"
+    let b = "second_long_parameter"
+    let c = "third_long_parameter"
+    let d = "fourth_long_parameter"
+    assert_format("fn f(){items.map{$a,$b,$c,$d=>$a+$b}}",
+        "fn f() {\n    items.map { $a,\n            $b,\n            $c,\n            $d =>\n        $a + $b\n    }\n}")?
+    let result = "VeryLongVeryLongVeryLongVeryLongVeryLongTypeName"
+    assert_format("fn f(){let c=|a:i32,b:i32|->$result{1}}",
+        "fn f() {\n    let c = |a: i32, b: i32| ->\n        $result\n    {\n        1\n    }\n}")?
+    let params = "$a: VeryLongTypeOne, $b: VeryLongTypeTwo, $c: VeryLongTypeThree"
+    let out = format_source("fn f(){let cb=|$params|->u64{$a}}")?
+    assert out.contains("\n    | -> u64 {\n        $a\n    }")
+    for line in out.lines() { assert line.len() <= 80 }
+    assert format_source(out)? == out
 }
