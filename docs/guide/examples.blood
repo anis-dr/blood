@@ -99,7 +99,12 @@ fn with_comprehension(entries: [Entry]) -> Vec<str> {
     names
 }
 
-@derive(Copy) pub enum Door { Open, Closed, Locked }
+@derive(Copy)
+pub enum Door {
+    Open,
+    Closed,
+    Locked,
+}
 
 fn configured() -> std.perf.stats.VerdictConfig {
     let base = std.perf.stats.VerdictConfig.default()
@@ -108,7 +113,8 @@ fn configured() -> std.perf.stats.VerdictConfig {
 }
 
 namespace docs.guide.style_before
-@derive(Copy) pub struct Door { pub open: bool, pub locked: bool }
+@derive(Copy)
+pub struct Door { pub open: bool, pub locked: bool }
 
 namespace docs.guide.perf
 

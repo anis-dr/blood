@@ -861,8 +861,8 @@ let names = [entry.name.clone() for entry in entries if entry.ok]
 The `.clone()` stays: each name belongs to the new list, and the copy is worth
 seeing.
 
-Use `blood fmt` for files and `blood fmt --fragment -` for statements on stdin.
-Blocks and continuations use four spaces. `blood fmt --print-config` lists the rules.
+Use `blood fmt FILE` or pipe statements to `blood fmt --fragment -`.
+Indent with four spaces.
 
 ## Everyday idioms
 

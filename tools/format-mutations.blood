@@ -1,0 +1,217 @@
+/// Replay one fault at a time against a disposable copy of HEAD.
+/// Run from the repository root. See docs/formatter.md.
+namespace format_mutations
+
+priv struct Fault {
+    priv name: str
+    priv path: str
+    priv before: str
+    priv after: str
+}
+
+priv fn faults() -> Vec<Fault> {
+    [
+        Fault { name: "brace", path: "compiler/print/format/headers.blood",
+            before: "cur.line_start > start.to_u64()", after: "cur.line_start >= start.to_u64()" },
+        Fault { name: "range", path: "compiler/print/format/selection.blood",
+            before: "at >= hi && (hi > lo || at > lo)", after: "at > hi && (hi > lo || at > lo)" },
+        Fault { name: "raw", path: "compiler/print/format/measure.blood",
+            before: "if doc.sizes[i].multiline {\n        cur.line_start = i", after: "if doc.sizes[i].multiline {" },
+        Fault { name: "member", path: "compiler/print/format/emit.blood",
+            before: "push_doc(mut out, op.indent.to_u64(), raw)?", after: "push_doc(mut out, 0, raw)?" },
+        Fault { name: "directive", path: "compiler/print/format/declarations.blood",
+            before: "src[start..end].trim_view() == \"// fmt: skip\"", after: "src[start..end] == \"// fmt: skip\"" },
+        Fault { name: "skip", path: "compiler/print/format/layout.blood",
+            before: "item_indent(src, t.span.lo.to_u64()).to_u32()", after: "t.span.lo" },
+        Fault { name: "dangling", path: "compiler/print/format/document.blood",
+            before: ".Dangling => nodes[i].mate.to_u64()", after: ".Dangling => i + 1" },
+        Fault { name: "endGap", path: "compiler/print/format/emit.blood",
+            before: "src[0..layout.start]", after: "src[0..0]" },
+        Fault { name: "width", path: "compiler/print/format/measure.blood",
+            before: "column + width <= STYLE.columns", after: "column + width < STYLE.columns" },
+        Fault { name: "suffix", path: "compiler/print/format/measure.blood",
+            before: "if tail.suffix > 0 {", after: "if tail.suffix > 0 && false {" },
+        Fault { name: "selection", path: "compiler/print/format/selection.blood",
+            before: "comma.at += base", after: "comma.at += 0" },
+        Fault { name: "doc", path: "compiler/print/format/emit.blood",
+            before: "push_source(mut out, depth, \"///\")?", after: "push_source(mut out, depth, \"/// \")?" },
+        Fault { name: "comma", path: "compiler/print/format/layout.blood",
+            before: "at: i.to_u32(), remove: false", after: "at: (i + 1).to_u32(), remove: false" },
+        Fault { name: "blank", path: "compiler/print/format/document.blood",
+            before: "inside && breaks > 1", after: "inside && breaks > 2" },
+        Fault { name: "max", path: "compiler/print/format.blood",
+            before: "text.len() > out.limit - out.text.len()", after: "text.len() >= out.limit - out.text.len()" },
+        Fault { name: "unicode", path: "compiler/print/format/measure.blood",
+            before: "cur.column = std.text.str_width(src[last..hi])", after: "cur.column = hi - last" },
+        Fault { name: "closer", path: "compiler/print/format/document.blood",
+            before: "inside && !nodes[i].closes", after: "inside" },
+        Fault { name: "whole", path: "compiler/lsp/server.blood",
+            before: "(lo > 0 || hi < doc.text.len())", after: "(lo > 0 || hi <= doc.text.len())" },
+        Fault { name: "patch", path: "compiler/drive/format.blood",
+            before: "if patch && status == 2 && code != 2 { output = \"\" }", after: "" },
+        Fault { name: "glob", path: "compiler/drive/format_ignore.blood",
+            before: " || entry.contains(\"?\")", after: "" },
+        Fault { name: "ancestor", path: "compiler/drive/format_ignore.blood",
+            before: "if rules.excluded.contains_str(dir) { return .Ok(true) }", after: "" },
+        Fault { name: "angles", path: "compiler/print/format/verify.blood",
+            before: "ts[i].kind != t.kind || ts[i].angles != t.angles", after: "ts[i].kind != t.kind" },
+        Fault { name: "token", path: "compiler/print/format/verify.blood",
+            before: "if before != after && (", after: "if false && before != after && (" },
+        Fault { name: "refit", path: "compiler/print/format/chains.blood",
+            before: "owner.expanded && !suffix_fits(ts, doc, cur, owner)", after: "owner.expanded" },
+        Fault { name: "frame", path: "compiler/print/format/layout.blood",
+            before: "].end < frame.end", after: "].end <= frame.end" },
+        Fault { name: "hanging", path: "compiler/print/format/layout.blood",
+            before: "comment.before is .Space { 0 } else { continuation_indent(cur).to_u32() }", after: "comment.before is .Space { 0 } else { cur.depth.to_u32() }" },
+        Fault { name: "limit", path: "compiler/print/format.blood",
+            before: "if src.len() > limit {", after: "if src.len() >= limit {" },
+    ]
+}
+
+priv struct Problem { priv message: str }
+
+/// Only an ordinary failed test counts. The driver's aggregate "failed"
+/// also includes crashes and timeouts, so inspect every observation.
+@derive(std.Json)
+priv struct Observation { priv stop: str, priv ran: u64 }
+
+@derive(std.Json)
+priv struct Choice {
+    priv name: str
+    priv cases: u64
+    priv cached: bool
+    priv observation: Option<Observation>
+}
+
+@derive(std.Json)
+priv struct Receipt {
+    priv ok: bool
+    priv exit_code: u8
+    priv choices: Vec<Choice>
+    priv picked: u64
+    priv executed: u64
+    priv cached: u64
+    priv passed: u64
+    priv failed: u64
+    priv skipped: u64
+    priv refused: u64
+    priv omitted: u64
+}
+
+priv fn verify(r: Receipt, status: std.sys.Exit) -> Vec<str> fails { Problem } {
+    if r.refused != 0 || r.skipped != 0 || r.omitted != 0 || r.cached != 0 ||
+        r.executed != r.picked || r.picked != r.choices.len() || r.picked == 0 {
+        fail Problem { message: "incomplete run (picked=${r.picked} executed=${r.executed} cached=${r.cached} skipped=${r.skipped} refused=${r.refused} omitted=${r.omitted})" }
+    }
+    let names: Vec<str> = []
+    let failed = 0u64
+    for c in r.choices {
+        let o = c.observation ?? fail Problem { message: "no result for ${c.name}" }
+        if c.cached || c.cases == 0 || o.ran == 0 || o.ran > c.cases {
+            fail Problem { message: "missing or cached run for ${c.name}" }
+        }
+        if o.stop == "Failed" { failed += 1 }
+        else if o.stop != "Complete" || o.ran != c.cases {
+            fail Problem { message: "unexpected stop ${o.stop} for ${c.name}" }
+        }
+        names.push(c.name.clone())
+    }
+    let code = if failed == 0 { 0u8 } else { 1u8 }
+    if r.failed != failed || r.passed != r.picked - failed || r.ok != (failed == 0) ||
+        r.exit_code != code || status != (std.sys.Exit.Code { code }) {
+        fail Problem { message: "inconsistent test receipt or exit status" }
+    }
+    names.sort()
+    names
+}
+
+priv fn prepare(program: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError, Problem } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0 }) { fail Problem { message: "$program failed: ${out.stderr}" } }
+}
+
+priv struct Suite {
+    priv driver: str
+    priv dir: str
+    priv files: Vec<str>
+}
+
+priv fn run(s: Suite, label: str, baseline: [str]) -> (Vec<str>, u64)
+    needs { std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, Problem }
+{
+    let cmd = std.sys.command("env")
+    std.sys.in_dir(mut cmd, s.dir)
+    for arg in ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_STD_STORE=0", s.driver.clone(), "--db", "../store", "--json", "test", "--timeout", "180"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    for path in s.files { std.sys.arg(mut cmd, path) }
+    let out = std.sys.Process.run_status(cmd)?
+    let r = std.json.decode<Receipt>(out.stdout) ?? fail Problem { message: "$label: invalid test receipt: ${out.stderr} ${out.stdout}" }
+    let names = try { verify(r, out.status)? } catch {
+        Problem { message } => fail Problem { message: "$label: $message ${out.stderr}" }
+    }
+    if baseline.len != 0 && names != baseline {
+        fail Problem { message: "$label: test selection differs from baseline" }
+    }
+    std.sys.Stdio.eprintln("$label: ${r.executed} executed, ${r.failed} failed")
+    (names, r.failed)
+}
+
+priv fn change(src: str, f: Fault) -> str fails { Problem } {
+    let pos = std.text.find(src, f.before) ?? fail Problem { message: "${f.name}: missing match in ${f.path}" }
+    if (std.text.rfind(src, f.before) ?? pos) != pos || f.before == f.after {
+        fail Problem { message: "${f.name}: expected one distinct replacement in ${f.path}" }
+    }
+    src.replace(f.before, f.after)
+}
+
+priv fn campaign() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Problem }
+{
+    let binary = std.sys.Env.var("BLOOD") ?? "blood"
+    let exe = std.sys.which(binary, .BinaryOnly) ?? fail Problem { message: "cannot find compiler $binary" }
+    let tmp = std.r#test.TempDir.with_prefix("blood-mutations")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let archive = tmp.join("src.tar")?
+    let dir = tmp.join("src")?
+    std.sys.Fs.create_dir(dir)?
+    prepare("git", ["archive", "--format=tar", "--output=$archive", "HEAD"])?
+    prepare("tar", ["-xf", archive, "-C", dir.clone()])?
+
+    let files: Vec<str> = ["compiler/drive/format_tests.blood", "compiler/lsp/format_tests.blood", "compiler/print/format_tests.blood"]
+    for entry in std.sys.Fs.list("$dir/compiler/print/format")? {
+        if entry.name.ends_with("_tests.blood") { files.push("compiler/print/format/${entry.name}") }
+    }
+    files.sort()
+    let suite = Suite { driver: std.path.resolve(exe)?, dir, files }
+    let (baseline, failures) = run(suite, "baseline", [])?
+    if failures != 0 { fail Problem { message: "baseline failed" } }
+    let cases = faults()
+    let killed = 0u64
+    for f in cases {
+        let path = "${suite.dir}/${f.path}"
+        let original = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, change(original, f)?)?
+        let (_, failed) = run(suite, f.name, baseline)?
+        std.sys.write_text(path, original)?
+        if failed == 0 { std.sys.Stdio.eprintln("survived: ${f.name}") }
+        else { killed += 1 }
+    }
+    if run(suite, "restored", baseline)?.1 != 0 { fail Problem { message: "restored baseline failed" } }
+    std.sys.Stdio.eprintln("killed $killed/${cases.len()} mutations")
+    if killed == cases.len() { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { campaign()? } catch {
+            Problem { message } => { std.sys.Stdio.eprintln(message); 2u8 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: $kind"); 2u8 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("expected UTF-8 source"); 2u8 }
+        }
+    }
+}
