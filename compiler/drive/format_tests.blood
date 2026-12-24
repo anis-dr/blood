@@ -334,7 +334,7 @@ test "fmt refuses failed writes and stale targets without leaking a temporary fi
         let src = "fn f(){1}"
         for fault in [FmtFault.Denied, .Full, .RenameFull, .Changed, .Removed] {
             std.sys.write_text(path, src)?
-            let (msg, code) = provide { FmtFaultPublish(path.clone(), fault) } {
+            let (msg, code) = provide { FmtFaultPublish(path, fault) } {
                 fmt_paths([path.clone()], .Write)
             }
             let why = match fault {
@@ -350,7 +350,7 @@ test "fmt refuses failed writes and stale targets without leaking a temporary fi
                 assert entries.is_empty()
             } else {
                 assert entries.len() == 1 && entries[0].name == "a.blood"
-                let expected = if fault is .Changed { "someone else's longer edit" } else { src.clone() }
+                let expected = if fault is .Changed { "someone else's longer edit" } else { src }
                 assert std.sys.Fs.read_text(path)? == expected
             }
         }

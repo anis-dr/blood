@@ -80,6 +80,6 @@ test "eval-dx: new projects pass fmt check without an initial rewrite" {
             let result = new_cli_run(args.clone(), "$root/store")
             assert result.code == 0
         }
-        assert fmt_paths([root.clone()], .Check) == ("", 0u8)
+        assert exec_fmt(.Files { paths: [root.clone()], mode: .Check }) == ("", 0u8)
     }
 }
