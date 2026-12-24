@@ -26,10 +26,22 @@ priv fn leave_group(mut stack: Vec<Frame>, mut depth: u64, at: u64, delimiter: b
     .Some(frame)
 }
 
+/// Tokens, comments and verbatim declarations in output order. Comma
+/// edits use source token indices even when a span covers many tokens.
 priv struct Layout {
+    priv start: u64
     priv ops: Vec<Placement>
-    priv comment_indents: Vec<u32>
+    priv commas: Vec<CommaEdit> = []
     priv work: LayoutWork = LayoutWork {}
+}
+
+@derive(Copy)
+priv struct Placement {
+    priv span: blood.TextSpan
+    priv before: Whitespace
+    priv indent: u32 = 0
+    priv doc: bool = false
+    priv append_comma: bool = false
 }
 
 @derive(Copy)
@@ -43,7 +55,7 @@ priv struct Pending {
 
 priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layout fails { blood.Rejected } {
     let cur = layout_cursor(doc)
-    let out = Layout { ops: Vec.with_capacity<Placement>(ts.len), comment_indents: Vec.with_capacity<u32>(doc.comments.len()) }
+    let out = Layout { start: doc.start, ops: Vec.with_capacity<Placement>(ts.len + doc.comments.len()) }
     let note = 0u64
     let skip = 0u64
     let resume = 0u64
@@ -56,34 +68,34 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layo
         begin_token(mut cur, doc, i)
         while !active.is_empty() && active[active.len() - 1].end.to_u64() <= i && !(active[active.len() - 1].kind is .Delimited) {
             let done = leave_group(mut active, mut cur.depth, i, false) ?? fail blood.parse_gap(t.span.lo, "overlapping expression groups")
-            if done.kind is .Control { start } && cur.line_start > start.to_u64()
-                && t.kind is blood.Tok.Punct { p: .LBrace } && node.gap is .Soft {
-                cur.plan[i].line = true
-            }
+            finish_control_header(done.kind, t, node.gap, mut cur)
         }
         layout_operator(ts, doc, mut cur, mut active)
         end_continuations(mut cur, node.closes)
         if cur.plan[i].comma is .Omit {
-            out.ops.push(Placement { comma: .Omit })
+            out.commas.push(CommaEdit { at: i.to_u32(), remove: true })
             continue
         }
         layout_value(ts, doc, mut cur)
         while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) == i {
-            out.comment_indents.push(if doc.comments[note].before is .Space { 0 } else { continuation_indent(cur).to_u32() })
+            let comment = doc.comments[note]
+            let indent = if comment.before is .Space { 0 } else { continuation_indent(cur).to_u32() }
+            out.ops.push(Placement { span: comment.span, before: comment.before, indent })
             note += 1
         }
         let before = if t.kind is .End || i == 0 && node.original is .Tight { node.original }
             else { choose_gap(node.gap, cur.plan[i].line, node.space, node.original) }
         if t.kind is .End {
-            out.ops.push(Placement { before, content: .End })
+            out.ops.push(Placement { span: t.span, before })
             break
         }
         if skip < doc.skips.len() && i == doc.skips[skip].0 {
             resume = doc.skips[skip].1
             skip += 1
-            out.ops.push(Placement { before, content: .Verbatim { resume: resume.to_u32() } })
+            let lo = item_indent(src, t.span.lo.to_u64()).to_u32()
+            let span = blood.TextSpan { lo, hi: ts[resume - 1].span.hi }
+            out.ops.push(Placement { span, before })
             while note < doc.comments.len() && comment_gap(doc.comments[note], doc.nodes) < resume {
-                out.comment_indents.push(0)
                 note += 1
             }
             continue
@@ -91,7 +103,9 @@ priv fn resolve_layout(src: str, ts: [blood.SourceToken], doc: Document) -> Layo
         if node.closes {
             let _ = leave_group(mut active, mut cur.depth, i, true) ?? fail blood.parse_gap(t.span.lo, "missing delimiter group")
         }
-        out.ops.push(place_token(mut cur, src, t, doc, before))
+        let op = place_token(mut cur, src, t, doc, before)
+        if op.append_comma { out.commas.push(CommaEdit { at: i.to_u32(), remove: false }) }
+        out.ops.push(op)
         if node.breaks_chain {
             refit_chains(ts, doc, cur, mut active, mut out.work)
         }

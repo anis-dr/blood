@@ -207,7 +207,7 @@ test "format oracle catches a lost comment and an unmeasured line suffix" {
         if drop { doc.comments.clear() }
         else { doc.sizes[owner].flat -= note.len() + 1 }
         let layout = resolve_layout(src, ts, doc)?
-        let out = emit_layout(src, ts, doc, move layout, FORMAT_MAX_BYTES, "\n")?
+        let out = emit_layout(src, move layout, FORMAT_MAX_BYTES, "\n")?
         if drop { assert attachment_signature(src) != attachment_signature(out.text) } else { assert out.text.contains("foo(a, b) $note") }
         assert !expected_layout(sample, out.text)
     }
@@ -237,7 +237,7 @@ priv fn comment_trial(mut t: std.Tape, drop: bool) -> bool {
     let doc = document(src, token_index(ts), ts, tree)
     if drop { doc.comments.truncate(doc.comments.len() - 1) }
     let layout = resolve_layout(src, ts, doc) ?? return false
-    let out = emit_layout(src, ts, doc, move layout, FORMAT_MAX_BYTES, "\n") ?? return false
+    let out = emit_layout(src, move layout, FORMAT_MAX_BYTES, "\n") ?? return false
     attachment_signature(src) == attachment_signature(out.text)
 }
 

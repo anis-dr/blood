@@ -103,5 +103,5 @@ priv fn format_parsed(src: str, limit: u64, kind: SourceKind, move tree: blood.S
 priv fn render_source(src: str, ts: [blood.SourceToken], tree: blood.Surface, index: [TokenBlock], limit: u64, eol: str) -> SourceLayout fails { blood.Rejected } {
     let doc = document(src, index, ts, tree)
     let layout = resolve_layout(src, ts, doc)?
-    emit_layout(src, ts, doc, move layout, limit, eol)?
+    emit_layout(src, move layout, limit, eol)?
 }

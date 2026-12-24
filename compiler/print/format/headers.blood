@@ -39,6 +39,14 @@ priv fn layout_header(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCur
     }
 }
 
+/// The body starts on its own line only once the header has actually wrapped.
+priv fn finish_control_header(kind: GroupKind, t: blood.SourceToken, gap: Gap, mut cur: LayoutCursor) {
+    if kind is .Control { start } && cur.line_start > start.to_u64()
+        && t.kind is blood.Tok.Punct { p: .LBrace } && gap is .Soft {
+        cur.plan[cur.at].line = true
+    }
+}
+
 priv fn layout_choice(ts: [blood.SourceToken], doc: Document, mut cur: LayoutCursor, end: u64) {
     let start = cur.at
     if start > 0 && ts[start - 1].kind is blood.Tok.Keyword { k: .Else } { return }

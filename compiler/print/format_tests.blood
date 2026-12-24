@@ -657,6 +657,25 @@ test "format separates declarations before docs and preserves the Markdown paylo
     assert_format("const A:u64=1\nconst B:u64=2", "const A: u64 = 1\nconst B: u64 = 2")?
 }
 
+test "format emits comments once across adjacent skips and keeps comma indices in ranges" {
+    let skipped = "  ///One\n  fn a( ){  // inner a  \n   1 } // after a"
+    let next = " fn b( ){  // inner b\n  2 } // after b"
+    let input = "#!/usr/bin/env blood\nfn first(){call(x,)}\n// before\n// fmt: skip\n$skipped\n// fmt: skip\n$next\n// next\n///Three\nfn c(){Record{x:1, // keep\ny:2} // last\n// close\n}\n// eof\n"
+    let expected = "#!/usr/bin/env blood\nfn first() {\n    call(x)\n}\n\n// before\n// fmt: skip\n$skipped\n\n// fmt: skip\n$next\n\n// next\n/// Three\nfn c() {\n    Record {\n        x: 1, // keep\n        y: 2,\n    } // last\n    // close\n}\n// eof\n"
+    for eol in ["\n", "\r\n"] {
+        let src = input.replace("\n", eol)
+        let want = expected.replace("\n", eol)
+        assert_format(src, want)?
+        assert (try format_bounded(src, want.len() - 1, .File)).is_err()
+        assert format_bounded(src, want.len(), .File)?.text == want
+        let (span, body) = format_items(src, 0, src.len())? ?? fail blood.parse_gap(0, "expected a range edit")
+        let prefix = src[0..span.lo.to_u64()]
+        let suffix = src[span.hi.to_u64()..src.len()]
+        assert "$prefix$body$suffix" == want
+        assert format_items(want, 0, want.len())? is .None
+    }
+}
+
 test "format excludes exactly one parsed declaration including its docs and attributes" {
     let item = "  ///Keep\r\n  @inline fn f( ) { \r\n  put(1,2)  \r\n  }"
     let src = "// fmt: skip\r\n$item\r\nfn g(){2}"
@@ -730,6 +749,12 @@ test "format breaks before a long guard and separates wrapped control headers" {
         assert long.contains(")\n    {") && format_source(long)? == long
         assert format_source("fn f(){$head call(x){$body}}")?.contains("call(x) {")
     }
+}
+
+test "format separates only the wrapped header in nested controls" {
+    let src = "fn run(){if ready{while check_value(first_argument_value,second_argument_value,third_argument_value,fourth_value){if ok{go()}}}}"
+    let args = "            first_argument_value,\n            second_argument_value,\n            third_argument_value,\n            fourth_value,"
+    assert_format(src, "fn run() {\n    if ready {\n        while check_value(\n$args\n        )\n        {\n            if ok {\n                go()\n            }\n        }\n    }\n}")?
 }
 
 test "format ends a control header at its own brace before conditional suffixes" {

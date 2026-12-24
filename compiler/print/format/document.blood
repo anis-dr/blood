@@ -21,19 +21,6 @@ priv enum Whitespace { Tight, Space, Line, Blank }
 priv enum Comma { Keep, Omit, Append }
 
 @derive(Copy)
-priv enum Content { Text, Doc, Verbatim { resume: u32 }, End }
-
-/// Resolve the flat or broken alternative once. Renderers consume only
-/// these operations, the attached comments and the referenced source spans.
-@derive(Copy)
-priv struct Placement {
-    priv indent: u32 = 0
-    priv before: Whitespace = .Tight
-    priv comma: Comma = .Keep
-    priv content: Content = .Text
-}
-
-@derive(Copy)
 priv enum Attachment { Leading, Trailing, Dangling }
 
 @derive(Copy)

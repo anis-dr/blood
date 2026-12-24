@@ -250,7 +250,7 @@ priv fn place_token(mut cur: LayoutCursor, src: str, t: blood.SourceToken, doc: 
         cur.column = std.text.str_width(src[last..hi])
     } else { cur.column += doc.sizes[i].width.to_u64() }
     cur.prefix = doc.sizes[i].flat
-    Placement { before, indent, comma: cur.plan[i].comma, content: if t.kind is .Doc { .Doc } else { .Text } }
+    Placement { span: t.span, before, indent, doc: t.kind is .Doc, append_comma: cur.plan[i].comma is .Append }
 }
 
 /// Group decisions already include punctuation in their flat alternative.
